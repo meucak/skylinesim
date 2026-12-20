@@ -56,10 +56,12 @@ var boats: Array[Node3D] = []
 var windsock: Node3D
 var env_node: WorldEnvironment
 var sun: DirectionalLight3D
-var _sea_mat: ShaderMaterial
+var _sea_mat: Material
 var _sea_mesh: MeshInstance3D
-var _dem_normal_tex: ImageTexture
-var _patch_normal_tex: ImageTexture
+var _dem_normal_tex: Texture2D
+var _patch_normal_tex: Texture2D
+var _cloud_mm: MultiMeshInstance3D
+var _quality_tier := 1
 var _time_t := 0.0
 
 # Eski API uyumu için
@@ -88,6 +90,42 @@ func xz_to_ll(x: float, z: float) -> Vector2:
 	var lon := ORIGIN_LON + rad_to_deg(x / (EARTH_R * _cos0))
 	var lat := ORIGIN_LAT - rad_to_deg(z / EARTH_R)
 	return Vector2(lon, lat)
+
+
+func xz_to_sat_uv(x: float, z: float) -> Vector2:
+	var ll := xz_to_ll(x, z)
+	var u := (ll.x - _lon_w) / maxf(_lon_e - _lon_w, 1e-6)
+	var v := (_my_n - _merc_y(ll.y)) / maxf(_my_n - _my_s, 1e-6)
+	return Vector2(u, v)
+
+
+func sat_uv_to_xz(u: float, v: float) -> Vector2:
+	var lon := lerpf(_lon_w, _lon_e, u)
+	var my := lerpf(_my_n, _my_s, v)
+	var lat := rad_to_deg(2.0 * atan(exp(my)) - PI * 0.5)
+	return ll_to_xz(lon, lat)
+
+
+func get_patch_uv_rects() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not _meta.has("patches"):
+		return out
+	for p in _meta["patches"]:
+		var pname: String = p["name"]
+		var pw: float = float(p["lon_w"])
+		var pe: float = float(p["lon_e"])
+		var pn: float = float(p["lat_n"])
+		var ps: float = float(p["lat_s"])
+		var u0 := (pw - _lon_w) / maxf(_lon_e - _lon_w, 1e-6)
+		var u1 := (pe - _lon_w) / maxf(_lon_e - _lon_w, 1e-6)
+		var v0 := (_my_n - _merc_y(pn)) / maxf(_my_n - _my_s, 1e-6)
+		var v1 := (_my_n - _merc_y(ps)) / maxf(_my_n - _my_s, 1e-6)
+		out.append({
+			"name": pname,
+			"path": "%s/sat_%s.jpg" % [MAP_DIR, pname],
+			"uv_rect": Rect2(u0, v0, u1 - u0, v1 - v0),
+		})
+	return out
 
 
 func _load_dem_and_meta() -> void:
@@ -179,7 +217,8 @@ func height(x: float, z: float) -> float:
 	return h
 
 
-func build() -> void:
+func build(quality_tier := 1) -> void:
+	_quality_tier = clampi(quality_tier, 0, 2)
 	env_node = WorldEnvironment.new()
 	env_node.environment = Environment.new()
 	add_child(env_node)
@@ -208,6 +247,15 @@ func build() -> void:
 		{"name": "LTBY",    "pos": LTBY_POS,                 "col": Color(0.95, 0.78, 0.22)},
 		{"name": "LTBI",    "pos": LTBI_POS,                 "col": Color(0.95, 0.32, 0.28)},
 	]
+
+
+func apply_quality(tier: int) -> void:
+	_quality_tier = clampi(tier, 0, 2)
+	if _sea_mesh != null:
+		_sea_mesh.material_override = _make_sea_material(_quality_tier)
+	if _cloud_mm != null and _cloud_mm.multimesh != null:
+		var vis_c := 16 if _quality_tier == 0 else (22 if _quality_tier == 1 else 28)
+		_cloud_mm.multimesh.visible_instance_count = vis_c
 
 
 func apply_time_of_day(time_idx: int, weather_idx: int) -> void:
@@ -282,10 +330,20 @@ func get_spawn_info(idx: int) -> Dictionary:
 
 
 func _build_normal_maps() -> void:
-	# 1) Makro DEM normal haritası (512x512, ~768 KB VRAM) -> Uludağ/vadi/yamaçlarda gerçek 3B kabartma!
-	if not _dem.is_empty() and _dw > 2 and _dh > 2:
+	# Önceden pişirilmiş normal haritaları yükle (başlangıç donmasını tamamen kaldırır!)
+	var pre_dem := MAP_DIR + "/dem_normal.png"
+	if ResourceLoader.exists(pre_dem) or FileAccess.file_exists(pre_dem):
+		_dem_normal_tex = _load_tex(pre_dem)
+	var pre_patch := MAP_DIR + "/patch_normal.png"
+	if ResourceLoader.exists(pre_patch) or FileAccess.file_exists(pre_patch):
+		_patch_normal_tex = _load_tex(pre_patch)
+	if _dem_normal_tex != null and _patch_normal_tex != null:
+		return
+
+	# Yedek: çalışma zamanı üretimi (sadece PNG yoksa)
+	if _dem_normal_tex == null and not _dem.is_empty() and _dw > 2 and _dh > 2:
 		var img := Image.create(_dw, _dh, false, Image.FORMAT_RGB8)
-		var cell_m := 236000.0 / float(_dw)  # ~460 m/piksel
+		var cell_m := 236000.0 / float(_dw)
 		var strength := 3.2
 		var rng := RandomNumberGenerator.new()
 		rng.seed = 1337
@@ -302,7 +360,6 @@ func _build_normal_maps() -> void:
 				var hc := _dem[j * _dw + i]
 				var nx := -(h_r - h_l) / (2.0 * cell_m) * strength
 				var nz := -(h_d - h_u) / (2.0 * cell_m) * strength
-				# Karada hafif mikro pürüz (denizde ayna gibi düz bırak!)
 				if hc > 2.0:
 					nx += rng.randf_range(-0.08, 0.08)
 					nz += rng.randf_range(-0.08, 0.08)
@@ -311,18 +368,18 @@ func _build_normal_maps() -> void:
 		img.generate_mipmaps()
 		_dem_normal_tex = ImageTexture.create_from_image(img)
 
-	# 2) Havalimanı yamaları için hafif mikro normal harita (128x128, ~48 KB VRAM!)
-	var pimg := Image.create(128, 128, false, Image.FORMAT_RGB8)
-	var prng := RandomNumberGenerator.new()
-	prng.seed = 4242
-	for y in 128:
-		for x in 128:
-			var nx := sin(float(x) * 0.35 + cos(float(y) * 0.25)) * 0.08 + prng.randf_range(-0.06, 0.06)
-			var nz := cos(float(y) * 0.35 - sin(float(x) * 0.22)) * 0.08 + prng.randf_range(-0.06, 0.06)
-			var n := Vector3(nx, nz, 1.0).normalized()
-			pimg.set_pixel(x, y, Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5))
-	pimg.generate_mipmaps()
-	_patch_normal_tex = ImageTexture.create_from_image(pimg)
+	if _patch_normal_tex == null:
+		var pimg := Image.create(128, 128, false, Image.FORMAT_RGB8)
+		var prng := RandomNumberGenerator.new()
+		prng.seed = 4242
+		for y in 128:
+			for x in 128:
+				var nx := sin(float(x) * 0.35 + cos(float(y) * 0.25)) * 0.08 + prng.randf_range(-0.06, 0.06)
+				var nz := cos(float(y) * 0.35 - sin(float(x) * 0.22)) * 0.08 + prng.randf_range(-0.06, 0.06)
+				var n := Vector3(nx, nz, 1.0).normalized()
+				pimg.set_pixel(x, y, Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5))
+		pimg.generate_mipmaps()
+		_patch_normal_tex = ImageTexture.create_from_image(pimg)
 
 
 func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, tex_path: String, lon_w: float, lon_e: float, lat_n: float, lat_s: float, y_bias: float, normal_tex: Texture2D = null, normal_scale := 1.0) -> void:
@@ -383,10 +440,10 @@ func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, te
 
 
 func _build_base_terrain() -> void:
-	# 236x238 km gerçek arazi, n=120 (~28.8k üçgen, 1 tek draw call + DEM normal map!)
+	var n := 72 if _quality_tier == 0 else (96 if _quality_tier == 1 else 120)
 	_build_terrain_patch(
 		world_min_x, world_max_x, world_min_z, world_max_z,
-		120, MAP_DIR + "/sat_base.jpg",
+		n, MAP_DIR + "/sat_base.jpg",
 		_lon_w, _lon_e, _lat_n, _lat_s, -0.35, _dem_normal_tex, 1.85
 	)
 
@@ -394,6 +451,7 @@ func _build_base_terrain() -> void:
 func _build_patch_overlays() -> void:
 	if not _meta.has("patches"):
 		return
+	var pn_seg := 20 if _quality_tier == 0 else (26 if _quality_tier == 1 else 32)
 	for p in _meta["patches"]:
 		var pname: String = p["name"]
 		var pw: float = float(p["lon_w"])
@@ -402,15 +460,20 @@ func _build_patch_overlays() -> void:
 		var ps: float = float(p["lat_s"])
 		var nw := ll_to_xz(pw, pn)
 		var se := ll_to_xz(pe, ps)
-		# +0.05 m yukarıda, ince 32x32 ızgara -> kalkış ve inişte keskin ~14 m/px uydu + mikro normal!
 		_build_terrain_patch(
 			nw.x, se.x, nw.y, se.y,
-			32, "%s/sat_%s.jpg" % [MAP_DIR, pname],
+			pn_seg, "%s/sat_%s.jpg" % [MAP_DIR, pname],
 			pw, pe, pn, ps, 0.05, _patch_normal_tex, 0.55
 		)
 
 
-func _build_sea() -> void:
+func _make_sea_material(tier: int) -> Material:
+	if tier == 0:
+		var sm := StandardMaterial3D.new()
+		sm.albedo_color = Color(0.03, 0.16, 0.28)
+		sm.roughness = 0.28
+		sm.metallic = 0.12
+		return sm
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
@@ -425,8 +488,13 @@ void fragment() {
 	METALLIC = 0.16;
 }
 """
-	_sea_mat = ShaderMaterial.new()
-	_sea_mat.shader = sh
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	return mat
+
+
+func _build_sea() -> void:
+	_sea_mat = _make_sea_material(_quality_tier)
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(44000.0, 44000.0)
 	_sea_mesh = MeshInstance3D.new()
@@ -472,30 +540,61 @@ func _add_cyl_to(parent: Node3D, pos: Vector3, r: float, h: float, col: Color, s
 	return mi
 
 
+func _batch_boxes(parent: Node3D, items: Array[Transform3D], col: Color, emissive := false, rough := 0.78, metal := 0.05) -> MultiMeshInstance3D:
+	if items.is_empty():
+		return null
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var bm := BoxMesh.new()
+	bm.size = Vector3.ONE
+	mm.mesh = bm
+	mm.instance_count = items.size()
+	for i in items.size():
+		mm.set_instance_transform(i, items[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = rough
+	m.metallic = metal
+	if emissive:
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = Color(minf(col.r * 1.15, 1.0), minf(col.g * 1.15, 1.0), minf(col.b * 1.15, 1.0))
+	mmi.material_override = m
+	parent.add_child(mmi)
+	return mmi
+
+
+func _bx_xf(pos: Vector3, size: Vector3) -> Transform3D:
+	return Transform3D(Basis.IDENTITY.scaled(size), pos)
+
+
 func _add_runway_strip(root: Node3D, offset: Vector3, rwy_w: float, rwy_len: float, num_a: String, num_b: String) -> void:
-	# Asfalt pist + stopway/blast pad
+	# Asfalt pist + stopway/blast pad (2 draw call)
 	_add_box_to(root, offset + Vector3(0, 0.22, 0), Vector3(rwy_w, 0.24, rwy_len), Color(0.14, 0.15, 0.17), false, 0.92, 0.0)
-	# Stopway (beton uzatma)
+	var stop_items: Array[Transform3D] = []
 	for sz in [-1.0, 1.0]:
-		_add_box_to(root, offset + Vector3(0, 0.18, sz * (rwy_len * 0.5 + 45.0)), Vector3(rwy_w * 0.9, 0.16, 90.0), Color(0.28, 0.29, 0.30))
-	# Kenar çizgileri
+		stop_items.append(_bx_xf(offset + Vector3(0, 0.18, sz * (rwy_len * 0.5 + 45.0)), Vector3(rwy_w * 0.9, 0.16, 90.0)))
+	_batch_boxes(root, stop_items, Color(0.28, 0.29, 0.30))
+
+	# Tüm beyaz boyalar (kenar + orta kesik + piyano + TDZ) -> TEK MultiMesh draw call!
+	var paint_items: Array[Transform3D] = []
 	for sx in [-1.0, 1.0]:
-		_add_box_to(root, offset + Vector3(sx * (rwy_w * 0.5 - 2.0), 0.36, 0), Vector3(1.1, 0.03, rwy_len - 18.0), Color(0.92, 0.92, 0.90))
-	# Orta kesik çizgi
+		paint_items.append(_bx_xf(offset + Vector3(sx * (rwy_w * 0.5 - 2.0), 0.36, 0), Vector3(1.1, 0.03, rwy_len - 18.0)))
 	var dashes := int(rwy_len / 56.0)
 	for i in range(-dashes / 2, dashes / 2 + 1):
-		_add_box_to(root, offset + Vector3(0, 0.36, float(i) * 56.0), Vector3(1.2, 0.03, 24.0), Color(0.95, 0.95, 0.93))
-	# Eşik piano tuşları + TDZ aiming point blokları
+		paint_items.append(_bx_xf(offset + Vector3(0, 0.36, float(i) * 56.0), Vector3(1.2, 0.03, 24.0)))
 	var n_keys := 6 if rwy_w >= 55.0 else 4
 	for sz in [-1.0, 1.0]:
 		for k in n_keys:
 			var kx := (float(k) - float(n_keys - 1) * 0.5) * 6.5
 			if absf(kx) < 2.0:
 				continue
-			_add_box_to(root, offset + Vector3(kx, 0.36, sz * (rwy_len * 0.5 - 28.0)), Vector3(2.4, 0.03, 30.0), Color(0.95, 0.95, 0.93))
-		# Aiming point blokları (300 m içeride)
+			paint_items.append(_bx_xf(offset + Vector3(kx, 0.36, sz * (rwy_len * 0.5 - 28.0)), Vector3(2.4, 0.03, 30.0)))
 		for sx in [-1.0, 1.0]:
-			_add_box_to(root, offset + Vector3(sx * (rwy_w * 0.24), 0.36, sz * (rwy_len * 0.5 - 300.0)), Vector3(8.5, 0.03, 46.0), Color(0.94, 0.94, 0.92))
+			paint_items.append(_bx_xf(offset + Vector3(sx * (rwy_w * 0.24), 0.36, sz * (rwy_len * 0.5 - 300.0)), Vector3(8.5, 0.03, 46.0)))
+	_batch_boxes(root, paint_items, Color(0.94, 0.94, 0.92), false, 0.90, 0.0)
+
 	# Pist numaraları (Label3D asfalt üzerinde!)
 	var lbl_a := Label3D.new()
 	lbl_a.text = num_a
@@ -515,26 +614,40 @@ func _add_runway_strip(root: Node3D, offset: Vector3, rwy_w: float, rwy_len: flo
 	lbl_b.position = offset + Vector3(0, 0.40, -rwy_len * 0.5 + 110.0)
 	root.add_child(lbl_b)
 
-	# Pist kenar ışıkları + eşik yeşil/kırmızı + yaklaşma ışık çubukları (ALS)
+	# Tüm pist ışıkları renk başına MultiMesh -> 120+ yerine sadece 4 draw call!
+	var l_white: Array[Transform3D] = []
+	var l_amber: Array[Transform3D] = []
+	var l_green: Array[Transform3D] = []
+	var l_red: Array[Transform3D] = []
 	var step_l := 120.0
 	var half_n := int(rwy_len * 0.5 / step_l)
 	for i in range(-half_n, half_n + 1):
 		var lz := float(i) * step_l
 		for sx in [-1.0, 1.0]:
-			var lc := Color(1.0, 0.78, 0.22) if absf(lz) > rwy_len * 0.34 else Color(0.95, 0.97, 1.0)
-			_add_box_to(root, offset + Vector3(sx * (rwy_w * 0.5 + 2.4), 0.70, lz), Vector3(0.9, 1.1, 0.9), lc, true)
+			var xf := _bx_xf(offset + Vector3(sx * (rwy_w * 0.5 + 2.4), 0.70, lz), Vector3(0.9, 1.1, 0.9))
+			if absf(lz) > rwy_len * 0.34:
+				l_amber.append(xf)
+			else:
+				l_white.append(xf)
 	for sz in [-1.0, 1.0]:
-		# Eşik yeşil/kırmızı barı
-		var tc := Color(0.18, 1.0, 0.42) if sz > 0.0 else Color(1.0, 0.22, 0.18)
 		for k in [-2, -1, 0, 1, 2]:
-			_add_box_to(root, offset + Vector3(float(k) * 8.0, 0.65, sz * (rwy_len * 0.5 + 2.0)), Vector3(1.1, 0.9, 1.1), tc, true)
-		# PAPI (4'lü sol kenar ışığı)
+			var xf := _bx_xf(offset + Vector3(float(k) * 8.0, 0.65, sz * (rwy_len * 0.5 + 2.0)), Vector3(1.1, 0.9, 1.1))
+			if sz > 0.0:
+				l_green.append(xf)
+			else:
+				l_red.append(xf)
 		for pk in 4:
-			var pc := Color(1.0, 0.20, 0.16) if pk < 2 else Color(1.0, 0.96, 0.90)
-			_add_box_to(root, offset + Vector3(-(rwy_w * 0.5 + 12.0 + float(pk) * 5.0), 0.75, sz * (rwy_len * 0.5 - 280.0)), Vector3(1.4, 0.9, 1.4), pc, true)
-		# Yaklaşma çubukları (ALS)
+			var pxf := _bx_xf(offset + Vector3(-(rwy_w * 0.5 + 12.0 + float(pk) * 5.0), 0.75, sz * (rwy_len * 0.5 - 280.0)), Vector3(1.4, 0.9, 1.4))
+			if pk < 2:
+				l_red.append(pxf)
+			else:
+				l_white.append(pxf)
 		for ak in 5:
-			_add_box_to(root, offset + Vector3(0, 0.9, sz * (rwy_len * 0.5 + 110.0 + float(ak) * 75.0)), Vector3(16.0 if ak == 2 else 6.0, 0.7, 1.4), Color(1.0, 0.94, 0.80), true)
+			l_amber.append(_bx_xf(offset + Vector3(0, 0.9, sz * (rwy_len * 0.5 + 110.0 + float(ak) * 75.0)), Vector3(16.0 if ak == 2 else 6.0, 0.7, 1.4)))
+	_batch_boxes(root, l_white, Color(0.96, 0.98, 1.0), true)
+	_batch_boxes(root, l_amber, Color(1.0, 0.82, 0.30), true)
+	_batch_boxes(root, l_green, Color(0.20, 1.0, 0.44), true)
+	_batch_boxes(root, l_red, Color(1.0, 0.22, 0.18), true)
 
 
 func _add_tower(root: Node3D, pos: Vector3, h: float, glass_col: Color) -> void:
@@ -655,6 +768,8 @@ func _populate_clouds() -> void:
 	cmat.albedo_color = Color(0.93, 0.95, 0.98)
 	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	cmi.material_override = cmat
+	cm.visible_instance_count = 16 if _quality_tier == 0 else (22 if _quality_tier == 1 else 28)
+	_cloud_mm = cmi
 	add_child(cmi)
 
 

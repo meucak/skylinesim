@@ -106,17 +106,32 @@ func _enable_native_pfm() -> bool:
 	return true
 
 
+func _find_jsbsim_paths() -> Dictionary:
+	var roots: Array[String] = [ProjectSettings.globalize_path("res://")]
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	if exe_dir != "" and not roots.has(exe_dir):
+		roots.append(exe_dir)
+		roots.append(exe_dir.get_base_dir())
+		roots.append(exe_dir.get_base_dir().get_base_dir())
+	for r in roots:
+		var py := r.path_join(".venv/bin/python")
+		var br := r.path_join("fdm/jsbsim_bridge.py")
+		if FileAccess.file_exists(py) and FileAccess.file_exists(br):
+			return {"py": py, "bridge": br}
+	return {}
+
+
 func ensure_started() -> bool:
 	if _started:
 		return true
 	# Mobil (Android / iOS) ortamlarda doğrudan saf GDScript 240 Hz PFM kullan.
 	if OS.get_name() == "Android" or OS.get_name() == "iOS" or OS.has_feature("mobile"):
 		return _enable_native_pfm()
-	var base_dir := ProjectSettings.globalize_path("res://")
-	var py_bin := base_dir.path_join(".venv/bin/python")
-	var bridge_script := base_dir.path_join("fdm/jsbsim_bridge.py")
-	if not FileAccess.file_exists(py_bin) or not FileAccess.file_exists(bridge_script):
+	var paths := _find_jsbsim_paths()
+	if paths.is_empty():
 		return _enable_native_pfm()
+	var py_bin: String = paths["py"]
+	var bridge_script: String = paths["bridge"]
 
 	_bridge_pid = OS.create_process(py_bin, [
 		bridge_script,

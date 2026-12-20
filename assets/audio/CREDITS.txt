@@ -1,0 +1,19 @@
+SkylineSim Real Aviation Audio Credits
+======================================
+All audio files in this directory were sourced from open-licensed FlightGear
+aircraft repositories (GNU General Public License v2 / GPLv2+) and processed
+to seamless mono OGG Vorbis loops via ffmpeg.
+
+- piston.ogg        <- c172p-team/c172p (Sounds/engine.wav)
+- turboprop.ogg     <- FGMEMBERS/dhc6 (Sounds/fullpower.wav)
+- fighter_jet.ogg   <- NikolaiVChr/f16 (Sounds/turbojet_fan.wav)
+- afterburner.ogg   <- NikolaiVChr/f16 (Sounds/exhaust_loop.wav)
+- airliner_jet.ogg  <- FGMEMBERS/747-400 (Sounds/FGOS_744Run.wav)
+- wind.ogg          <- FGMEMBERS/C130 (Sounds/wind.wav)
+- buffet.ogg        <- NikolaiVChr/f16 (Sounds/stall-buffet.wav)
+- touchdown.ogg     <- NikolaiVChr/f16 (Sounds/touchdown.wav)
+- gear.ogg          <- NikolaiVChr/f16 (Sounds/gear-transit.wav)
+- flaps.ogg         <- c172p-team/c172p (Sounds/flaps-motor.wav)
+- stall_horn.ogg    <- FGMEMBERS/747-400 (Sounds/stall.wav)
+- click.ogg         <- c172p-team/c172p (Sounds/click.wav)
+- chime.ogg         <- FGMEMBERS/747-400 (Sounds/FastenSeatbelt.wav)

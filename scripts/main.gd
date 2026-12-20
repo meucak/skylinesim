@@ -17,6 +17,19 @@ var menu := MenuUI.new()
 var hud := CockpitHUD.new()
 var touch := TouchControls.new()
 var updater := AppUpdater.new()
+var settings := SettingsStore.new()
+var flight_plan := FlightPlan.new()
+var flight_map := FlightMap.new()
+var settings_layer: CanvasLayer
+var crash_layer: CanvasLayer
+var _crash_lbl_reason: Label
+var _crash_lbl_stats: Label
+var _crash_timer := -1.0
+var _flight_time_s := 0.0
+var _max_g_flight := 1.0
+var _hangar_dragging := false
+var _prev_flaps_deg := 0.0
+var _flaps_snd_t := 0.0
 var audio := AeroAudio.new()
 var recorder := FlightRecorder.new()
 var cam := Camera3D.new()
@@ -60,7 +73,7 @@ func _ready() -> void:
 	_is_mobile = OS.get_name() == "Android" or OS.get_name() == "iOS" or OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
 	_build_hangar()
 	add_child(world)
-	world.build()
+	world.build(settings.graphics_quality)
 	world.visible = false
 	add_child(fm)
 	fm.terrain_height = Callable(world, "height")
@@ -85,39 +98,249 @@ func _ready() -> void:
 	menu.launch_requested.connect(_on_launch)
 	menu.preview_env_changed.connect(func(w: int, t: int): _weather_idx = w; _time_idx = t; world.apply_time_of_day(t, w))
 	menu.update_requested.connect(func(): updater.open_and_check())
+	menu.settings_requested.connect(_open_settings)
 
 	hud.fm = fm
 	hud.world = world
 	hud.recorder = recorder
+	hud.flight_plan = flight_plan
 	hud.cam = cam
 	hud.visible = false
+	hud.minimap_clicked.connect(_toggle_map)
 	add_child(hud)
 
 	add_child(touch)
 	touch.set_active(false)
+	touch.apply_settings(settings)
 	touch.pause_pressed.connect(_pause_flight)
+	touch.map_pressed.connect(_toggle_map)
+	touch.settings_pressed.connect(_open_settings)
+	touch.recenter_cam_pressed.connect(func(): _look_yaw = 0.0; _look_pitch = 0.0)
 	touch.cam_pressed.connect(func(): _set_cam((_cam_mode + 1) % CAM_NAMES.size()))
 	touch.gear_pressed.connect(func():
 		if bool(fm.spec["retractable_gear"]):
-			fm.gear_cmd = not fm.gear_cmd)
-	touch.flap_step_pressed.connect(func(d: int): fm.step_flap(d))
-	touch.speedbrake_pressed.connect(func(): fm.speedbrake = not fm.speedbrake)
+			fm.gear_cmd = not fm.gear_cmd
+			audio.play_click())
+	touch.flap_step_pressed.connect(func(d: int): fm.step_flap(d); audio.play_click())
+	touch.speedbrake_pressed.connect(func(): fm.speedbrake = not fm.speedbrake; audio.play_click())
 	touch.trim_pressed.connect(func():
 		_trim_takeoff_on = not _trim_takeoff_on
 		if _trim_takeoff_on:
 			fm.apply_takeoff_trim()
 		else:
-			fm.reset_trim())
+			fm.reset_trim()
+		audio.play_click())
 	touch.mode_pressed.connect(func():
-		fm.mode = JSBSimClient.Mode.ASSIST if fm.mode == JSBSimClient.Mode.SIM else JSBSimClient.Mode.SIM)
-	touch.hud_pressed.connect(func(): hud.cycle_declutter())
+		fm.mode = JSBSimClient.Mode.ASSIST if fm.mode == JSBSimClient.Mode.SIM else JSBSimClient.Mode.SIM
+		audio.play_click())
+	touch.hud_pressed.connect(func(): hud.cycle_declutter(); audio.play_click())
 
 	add_child(updater)
+	add_child(flight_map)
+	flight_map.setup(world, fm, flight_plan)
+	flight_map.closed.connect(_on_map_closed)
+	settings_layer = settings.build_settings_modal(_apply_settings, _on_settings_closed)
+	add_child(settings_layer)
 
 	_build_pause_menu()
+	_build_crash_overlay()
+	_apply_settings()
 
 	_on_aircraft_selected(_aircraft_idx)
 	_enter_menu()
+
+
+func _apply_settings() -> void:
+	_invert_pitch = settings.invert_pitch
+	if touch != null:
+		touch.apply_settings(settings)
+	if audio != null:
+		audio.set_master_volume(settings.master_volume)
+	if world != null:
+		world.apply_quality(settings.graphics_quality)
+	if cam != null:
+		cam.far = 14000.0 if settings.graphics_quality == 0 else (18000.0 if settings.graphics_quality == 1 else 22000.0)
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if settings.vsync else DisplayServer.VSYNC_DISABLED)
+
+
+func _open_settings() -> void:
+	if settings_layer == null:
+		return
+	var cbs: Array = settings_layer.get_meta("refresh_cbs", [])
+	for cb in cbs:
+		if cb is Callable and cb.is_valid():
+			cb.call()
+	if state == State.FLY:
+		touch.set_active(false)
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	settings_layer.visible = true
+
+
+func _on_settings_closed() -> void:
+	_apply_settings()
+	if state == State.FLY and not fm.crashed and not (crash_layer != null and crash_layer.visible):
+		touch.set_active(_touch_enabled())
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_handle_back_action()
+
+
+func _open_map() -> void:
+	if state == State.MENU or flight_map == null:
+		return
+	if state == State.FLY:
+		touch.set_active(false)
+		audio.active = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	flight_map.open_map()
+
+
+func _on_map_closed() -> void:
+	if state == State.FLY and not fm.crashed and not (crash_layer != null and crash_layer.visible):
+		touch.set_active(_touch_enabled())
+		audio.active = true
+
+
+func _toggle_map() -> void:
+	if flight_map == null:
+		return
+	if flight_map.visible:
+		flight_map.close_map()
+	else:
+		_open_map()
+
+
+func _handle_back_action() -> void:
+	if updater != null and updater.visible:
+		updater.visible = false
+		return
+	if flight_map != null and flight_map.visible:
+		flight_map.close_map()
+		return
+	if settings_layer != null and settings_layer.visible:
+		settings_layer.visible = false
+		_on_settings_closed()
+		return
+	if state == State.FLY:
+		_pause_flight()
+	elif state == State.PAUSE:
+		_resume_flight()
+	elif state == State.MENU:
+		get_tree().quit()
+
+
+func _build_crash_overlay() -> void:
+	crash_layer = CanvasLayer.new()
+	crash_layer.layer = 25
+	crash_layer.visible = false
+	add_child(crash_layer)
+
+	var bg := ColorRect.new()
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.08, 0.015, 0.015, 0.68)
+	crash_layer.add_child(bg)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	crash_layer.add_child(center)
+
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.035, 0.04, 0.95)
+	sb.border_color = Color(1.0, 0.28, 0.24, 0.90)
+	sb.set_border_width_all(1)
+	sb.border_width_top = 4
+	sb.set_corner_radius_all(2)
+	sb.content_margin_left = 28
+	sb.content_margin_right = 28
+	sb.content_margin_top = 22
+	sb.content_margin_bottom = 22
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.custom_minimum_size = Vector2(460, 0)
+	center.add_child(panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 12)
+	panel.add_child(vb)
+
+	var hdr := Label.new()
+	hdr.text = "UÇUŞ SONLANDI · KAZA"
+	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hdr.add_theme_font_size_override("font_size", 22)
+	hdr.add_theme_color_override("font_color", Color(1.0, 0.34, 0.30))
+	vb.add_child(hdr)
+
+	_crash_lbl_reason = Label.new()
+	_crash_lbl_reason.text = "AĞIR ÇARPMA"
+	_crash_lbl_reason.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_crash_lbl_reason.add_theme_font_size_override("font_size", 15)
+	_crash_lbl_reason.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	vb.add_child(_crash_lbl_reason)
+
+	_crash_lbl_stats = Label.new()
+	_crash_lbl_stats.text = ""
+	_crash_lbl_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_crash_lbl_stats.add_theme_font_size_override("font_size", 12)
+	_crash_lbl_stats.add_theme_color_override("font_color", Color(0.72, 0.76, 0.80))
+	vb.add_child(_crash_lbl_stats)
+
+	var sep := HSeparator.new()
+	vb.add_child(sep)
+
+	var mk_btn := func(txt: String, bg_c: Color, bd_c: Color, fg_c: Color, cb: Callable) -> Button:
+		var b := Button.new()
+		b.text = txt
+		b.custom_minimum_size = Vector2(0, 50)
+		b.add_theme_font_size_override("font_size", 14)
+		var bsb := StyleBoxFlat.new()
+		bsb.bg_color = bg_c
+		bsb.border_color = bd_c
+		bsb.set_border_width_all(1)
+		bsb.set_corner_radius_all(2)
+		b.add_theme_stylebox_override("normal", bsb)
+		var hsb := bsb.duplicate() as StyleBoxFlat
+		hsb.bg_color = bg_c.lightened(0.16)
+		b.add_theme_stylebox_override("hover", hsb)
+		b.add_theme_stylebox_override("pressed", hsb)
+		b.add_theme_color_override("font_color", fg_c)
+		b.pressed.connect(cb)
+		return b
+
+	vb.add_child(mk_btn.call("↺  PİSTTE YENİDEN BAŞLA", Color("d4af37"), Color("d4af37"), Color("060708"), func() -> void:
+		_hide_crash_overlay()
+		world.reset_gates()
+		_spawn_flight(_start_mode)))
+	vb.add_child(mk_btn.call("✈  HAVADA YENİDEN BAŞLA", Color(0.12, 0.22, 0.30, 0.96), Color(0.28, 0.68, 0.92), Color(0.95, 0.96, 0.97), func() -> void:
+		_hide_crash_overlay()
+		world.reset_gates()
+		_spawn_flight(1)))
+	vb.add_child(mk_btn.call("☰  DURAKLATMA MENÜSÜ / HANGAR", Color(0.14, 0.16, 0.20, 0.96), Color(0.45, 0.50, 0.56), Color(0.95, 0.96, 0.97), func() -> void:
+		_hide_crash_overlay()
+		_pause_flight()))
+
+
+func _show_crash_overlay() -> void:
+	if crash_layer == null or state != State.FLY:
+		return
+	var reason := fm.crash_reason if fm.crash_reason != "" else "KAZA"
+	_crash_lbl_reason.text = reason
+	var mins := int(_flight_time_s) / 60
+	var secs := int(_flight_time_s) % 60
+	_crash_lbl_stats.text = "Süre: %02d:%02d  ·  Hız: %.0f kt  ·  Maks G: %.1f G" % [mins, secs, fm.out_ias_kt, _max_g_flight]
+	touch.set_active(false)
+	crash_layer.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _hide_crash_overlay() -> void:
+	_crash_timer = -1.0
+	if crash_layer != null:
+		crash_layer.visible = false
+	if state == State.FLY:
+		touch.set_active(_touch_enabled())
 
 
 func _touch_enabled() -> bool:
@@ -132,7 +355,7 @@ func _build_pause_menu() -> void:
 
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.02, 0.03, 0.04, 0.62)
+	bg.color = Color(0.02, 0.03, 0.04, 0.68)
 	pause_layer.add_child(bg)
 
 	var center := CenterContainer.new()
@@ -141,50 +364,100 @@ func _build_pause_menu() -> void:
 
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.04, 0.05, 0.065, 0.94)
-	sb.border_color = Color(0.23, 1.0, 0.45, 0.72)
+	sb.bg_color = Color(0.04, 0.05, 0.065, 0.96)
+	sb.border_color = Color(0.83, 0.69, 0.22, 0.80)
 	sb.set_border_width_all(1)
 	sb.border_width_top = 3
-	sb.content_margin_left = 28
-	sb.content_margin_right = 28
-	sb.content_margin_top = 24
-	sb.content_margin_bottom = 24
+	sb.content_margin_left = 20
+	sb.content_margin_right = 20
+	sb.content_margin_top = 16
+	sb.content_margin_bottom = 16
 	panel.add_theme_stylebox_override("panel", sb)
-	panel.custom_minimum_size = Vector2(490, 0)
+	panel.custom_minimum_size = Vector2(680 if not _is_mobile else 580, 0)
 	center.add_child(panel)
 
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 10)
-	panel.add_child(vb)
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 10)
+	panel.add_child(outer)
 
 	var title := Label.new()
 	title.text = "DURAKLATILDI"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 20)
+	title.add_theme_font_size_override("font_size", 19)
 	title.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
-	vb.add_child(title)
+	outer.add_child(title)
 
-	var sub := Label.new()
-	sub.text = "Devam: ESC  ·  Telemetri Kayıt: 0  ·  Hızlı Havalimanı / Konum Işınlanma"
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 11)
-	sub.add_theme_color_override("font_color", Color(0.62, 0.68, 0.72))
-	vb.add_child(sub)
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	outer.add_child(cols)
 
-	var sep := HSeparator.new()
-	vb.add_child(sep)
+	# Sol sütun: Eylemler
+	var left_vb := VBoxContainer.new()
+	left_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_vb.custom_minimum_size = Vector2(240, 0)
+	left_vb.add_theme_constant_override("separation", 7)
+	cols.add_child(left_vb)
+
+	var btn_specs := [
+		["▶  Devam Et", func() -> void: _resume_flight(), Color(0.16, 0.34, 0.22, 0.94)],
+		["🗺  Harita & Uçuş Planı", func() -> void: _open_map(), Color(0.10, 0.22, 0.28, 0.95)],
+		["↺  Pistte Yeniden Başlat", func() -> void: _resume_flight(); world.reset_gates(); _spawn_flight(_start_mode), Color(0.26, 0.21, 0.08, 0.95)],
+		["✈  Havada Başlat", func() -> void: _resume_flight(); world.reset_gates(); _spawn_flight(1), Color(0.12, 0.20, 0.28, 0.95)],
+		["⚙  Kontrol & Grafik Ayarları", func() -> void: _open_settings(), Color(0.16, 0.18, 0.22, 0.95)],
+		["●  Telemetri Kayıt Başlat/Durdur", func() -> void: recorder.toggle(str(fm.spec["jsbsim_id"])); _resume_flight(), Color(0.28, 0.12, 0.10, 0.92)],
+		["↻  Güncelle (v%s)" % AppUpdater.CURRENT_NAME, func() -> void: updater.open_and_check(), Color(0.22, 0.18, 0.08, 0.95)],
+		["⌂  Hangar / Ana Menüye Dön", func() -> void: _enter_menu(), Color(0.42, 0.12, 0.12, 0.88)],
+	]
+	for item in btn_specs:
+		var btn := Button.new()
+		btn.text = item[0]
+		btn.custom_minimum_size = Vector2(0, 42)
+		btn.add_theme_font_size_override("font_size", 13)
+		btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
+		var bsb := StyleBoxFlat.new()
+		bsb.bg_color = item[2]
+		bsb.border_color = Color(0.32, 0.38, 0.44, 0.90)
+		bsb.set_border_width_all(1)
+		btn.add_theme_stylebox_override("normal", bsb)
+		var bsb_h := bsb.duplicate() as StyleBoxFlat
+		bsb_h.bg_color = (item[2] as Color).lightened(0.16)
+		bsb_h.border_color = Color(0.83, 0.69, 0.22, 0.90)
+		btn.add_theme_stylebox_override("hover", bsb_h)
+		btn.add_theme_stylebox_override("pressed", bsb_h)
+		btn.pressed.connect(item[1])
+		left_vb.add_child(btn)
+
+	# Sağ sütun: Kaydırılabilir Hızlı Konum Işınlanma
+	var right_vb := VBoxContainer.new()
+	right_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_vb.custom_minimum_size = Vector2(280, 0)
+	right_vb.add_theme_constant_override("separation", 6)
+	cols.add_child(right_vb)
+
+	var rhdr := Label.new()
+	rhdr.text = "HIZLI KONUM IŞINLANMA"
+	rhdr.add_theme_font_size_override("font_size", 11)
+	rhdr.add_theme_color_override("font_color", Color(0.83, 0.69, 0.22))
+	right_vb.add_child(rhdr)
+
+	var rscroll := ScrollContainer.new()
+	rscroll.custom_minimum_size = Vector2(0, 290)
+	rscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	right_vb.add_child(rscroll)
 
 	var grid := GridContainer.new()
-	grid.columns = 3
+	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 8)
 	grid.add_theme_constant_override("v_separation", 8)
-	vb.add_child(grid)
+	rscroll.add_child(grid)
 
 	for i in WorldBuilder.SPAWNS.size():
 		var sp: Dictionary = WorldBuilder.SPAWNS[i]
 		var gb := Button.new()
 		gb.text = str(sp["label"])
-		gb.custom_minimum_size = Vector2(148, 36)
+		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gb.custom_minimum_size = Vector2(130, 44)
 		gb.add_theme_font_size_override("font_size", 11)
 		var is_rwy := str(sp["type"]) == "rwy"
 		var bcol := Color(0.18, 0.16, 0.08, 0.95) if is_rwy else Color(0.10, 0.15, 0.20, 0.95)
@@ -204,34 +477,6 @@ func _build_pause_menu() -> void:
 			world.reset_gates()
 			_spawn_flight(idx))
 		grid.add_child(gb)
-
-	var sep2 := HSeparator.new()
-	vb.add_child(sep2)
-
-	var btn_specs := [
-		["Devam Et", func() -> void: _resume_flight(), Color(0.23, 1.0, 0.45, 0.20)],
-		["Telemetri Kayıt Başlat / Durdur [0]", func() -> void: recorder.toggle(str(fm.spec["jsbsim_id"])); _resume_flight(), Color(0.32, 0.12, 0.10, 0.92)],
-		["↻ Güncelle (Google Drive · v%s)" % AppUpdater.CURRENT_NAME, func() -> void: updater.open_and_check(), Color(0.24, 0.20, 0.08, 0.95)],
-		["Ana Menüye Dön", func() -> void: _enter_menu(), Color(0.45, 0.12, 0.12, 0.85)],
-	]
-	for item in btn_specs:
-		var btn := Button.new()
-		btn.text = item[0]
-		btn.custom_minimum_size = Vector2(240, 38)
-		btn.add_theme_font_size_override("font_size", 14)
-		btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
-		var bsb := StyleBoxFlat.new()
-		bsb.bg_color = item[2]
-		bsb.border_color = Color(0.28, 0.34, 0.40, 0.90)
-		bsb.set_border_width_all(1)
-		btn.add_theme_stylebox_override("normal", bsb)
-		var bsb_h := bsb.duplicate() as StyleBoxFlat
-		bsb_h.bg_color = (item[2] as Color).lightened(0.16)
-		bsb_h.border_color = Color(0.23, 1.0, 0.45, 0.85)
-		btn.add_theme_stylebox_override("hover", bsb_h)
-		btn.add_theme_stylebox_override("pressed", bsb_h)
-		btn.pressed.connect(item[1])
-		vb.add_child(btn)
 
 
 func _pause_flight() -> void:
@@ -350,6 +595,7 @@ func _enter_menu() -> void:
 	touch.set_active(false)
 	if pause_layer != null:
 		pause_layer.visible = false
+	_hide_crash_overlay()
 	hangar_root.visible = true
 	world.visible = false
 	rig.visible = false
@@ -370,7 +616,19 @@ func _on_launch(a_idx: int, s_mode: int, assist: int, w_idx: int, t_idx: int) ->
 	world.reset_gates()
 	rig.load_aircraft(spec)
 	hud.plane_name = str(spec["name"])
-	audio.is_jet = str(spec["engine"]) == "jet"
+	var aid := str(spec["id"])
+	var ap := str(spec.get("audio_profile", ""))
+	if ap == "":
+		if aid in ["cargo_twin", "c130_hercules"]:
+			ap = "turboprop"
+		elif aid in ["b747_jumbo", "concorde_sst", "airbus_a320"]:
+			ap = "airliner_jet"
+		elif str(spec["engine"]) == "jet":
+			ap = "fighter_jet"
+		else:
+			ap = "piston"
+	audio.set_profile(ap)
+	audio.set_master_volume(settings.master_volume)
 	audio.active = true
 	_orbit_dist = float(spec["cam_dist"])
 
@@ -399,6 +657,14 @@ func _spawn_flight(mode_start: int) -> void:
 	else:
 		fm.reset(p, yaw_r, 0.0, 0.0, true)
 	_prev_on_ground = fm.out_on_ground
+	_flight_time_s = 0.0
+	_max_g_flight = 1.0
+	flight_plan.clear_trail()
+	if flight_plan.waypoints.is_empty():
+		flight_plan.load_preset(world, "ist_esk")
+	else:
+		flight_plan.reset_progress()
+	_hide_crash_overlay()
 	_look_yaw = 0.0
 	_look_pitch = 0.0
 	_snap_camera()
@@ -420,6 +686,14 @@ func _key(k: Key) -> float:
 
 
 func _input(ev: InputEvent) -> void:
+	if state == State.MENU:
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
+			_hangar_dragging = ev.pressed
+		elif ev is InputEventMouseMotion and _hangar_dragging:
+			turntable.rotation.y += (ev as InputEventMouseMotion).relative.x * 0.008
+		elif ev is InputEventScreenDrag:
+			turntable.rotation.y += (ev as InputEventScreenDrag).relative.x * 0.008
+		return
 	if state != State.FLY:
 		return
 	if ev is InputEventMouseButton:
@@ -443,9 +717,15 @@ func _input(ev: InputEvent) -> void:
 func _unhandled_key_input(ev: InputEvent) -> void:
 	if not (ev is InputEventKey) or not ev.pressed or ev.echo:
 		return
+	if flight_map != null and flight_map.visible:
+		if ev.keycode == KEY_ESCAPE or ev.keycode == KEY_P:
+			flight_map.close_map()
+		return
 	if state == State.PAUSE:
 		if ev.keycode == KEY_ESCAPE:
 			_resume_flight()
+		elif ev.keycode == KEY_P:
+			_open_map()
 		return
 	if state != State.FLY:
 		return
@@ -476,6 +756,10 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 			hud.touch_active = _touch_enabled()
 			touch.set_active(_touch_enabled())
 		KEY_C: _set_cam((_cam_mode + 1) % CAM_NAMES.size())
+		KEY_P: _toggle_map()
+		KEY_HOME:
+			_look_yaw = 0.0
+			_look_pitch = 0.0
 		KEY_G:
 			if bool(fm.spec["retractable_gear"]):
 				fm.gear_cmd = not fm.gear_cmd
@@ -536,7 +820,7 @@ func _read_hotas(raw_out: Dictionary) -> void:
 
 
 func _physics_process(dt: float) -> void:
-	if state != State.FLY:
+	if state != State.FLY or (flight_map != null and flight_map.visible):
 		return
 	# Dokunmatik gaz & kamera sürükleme/pinch uyumu
 	if _touch_enabled():
@@ -607,6 +891,14 @@ func _physics_process(dt: float) -> void:
 	fm.boost = (fm.throttle > 0.94)
 
 	fm.step(dt)
+	if flight_plan.update_progress(fm.pos):
+		audio.play_chime()
+	if not fm.crashed:
+		_flight_time_s += dt
+		_max_g_flight = maxf(_max_g_flight, absf(fm.out_g))
+		_crash_timer = -1.0
+	elif _crash_timer < 0.0 and not (crash_layer != null and crash_layer.visible):
+		_crash_timer = 0.55
 	recorder.record_step(fm, dt)
 	if fm.out_on_ground and not _prev_on_ground and fm.out_impact > 0.8:
 		_td_shake = clampf(fm.out_impact * 0.08, 0.05, 0.45)
@@ -639,13 +931,23 @@ func _process(dt: float) -> void:
 		return
 
 	world.update_props(dt, fm.wind, fm.pos)
+	if _crash_timer > 0.0:
+		_crash_timer -= dt
+		if _crash_timer <= 0.0 and fm.crashed and state == State.FLY:
+			_show_crash_overlay()
 	_update_camera(dt)
+	if absf(fm.flaps_deg - _prev_flaps_deg) > 0.15:
+		_flaps_snd_t = 0.25
+		_prev_flaps_deg = fm.flaps_deg
+	_flaps_snd_t = maxf(_flaps_snd_t - dt, 0.0)
+	audio.in_cockpit = (_cam_mode == 0)
 	audio.rpm_norm = fm.out_rpm_norm
 	audio.throttle = fm.throttle
 	audio.ias_kt = fm.out_ias_kt
 	audio.ab_level = fm.out_ab_level
 	audio.buffet = fm.out_buffet
 	audio.gear_moving = bool(fm.spec["retractable_gear"]) and not fm.gear_jammed and fm.gear_pos > 0.03 and fm.gear_pos < 0.97
+	audio.flaps_moving = _flaps_snd_t > 0.0
 	audio.stall = fm.out_stall
 	recorder.tick_status(dt)
 	hud.cam_mode = _cam_mode
@@ -687,10 +989,18 @@ func _update_camera(dt: float) -> void:
 	var shake := Vector3(sin(_shake_t * 1.3), cos(_shake_t * 1.7), 0.0) * vib
 
 	match _cam_mode:
-		0: # F1 Kokpit + mouse-look
+		0: # F1 3B Kokpit + mouse-look + G-kuvveti kafa ataleti
+			cam.near = 0.08
+			var head_g := Vector3(
+				clampf(-fm.in_roll * 0.025, -0.04, 0.04),
+				clampf(-(fm.out_g - 1.0) * 0.018, -0.055, 0.045),
+				clampf(fm.throttle * 0.012, 0.0, 0.025)
+			)
 			var head_b := Basis(Vector3.UP, _look_yaw) * Basis(Vector3.RIGHT, _look_pitch)
-			cam.global_transform = Transform3D(fm.basis * head_b, fm.pos + fm.basis * (Vector3(spec["cockpit_pos"]) + shake * 0.28))
+			cam.global_transform = Transform3D(fm.basis * head_b, fm.pos + fm.basis * (Vector3(spec["cockpit_pos"]) + head_g + shake * 0.12))
+			rig.update_cockpit(fm, dt)
 		1: # F2 Serbest Harici Orbit
+			cam.near = 0.8
 			var ox := cos(_orbit_pitch) * sin(_orbit_yaw) * _orbit_dist
 			var oy := sin(_orbit_pitch) * _orbit_dist
 			var oz := cos(_orbit_pitch) * cos(_orbit_yaw) * _orbit_dist
@@ -700,12 +1010,15 @@ func _update_camera(dt: float) -> void:
 			cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-10.0 * dt))
 			cam.look_at(fm.pos + Vector3(0, 1.2, 0), Vector3.UP)
 		2: # F3 Flyby
+			cam.near = 0.8
 			cam.global_position = _flyby_anchor
 			if fm.pos.distance_squared_to(_flyby_anchor) > 1.0:
 				cam.look_at(fm.pos + Vector3(0, 1.0, 0), Vector3.UP)
 		4: # F5 Burun
+			cam.near = 0.25
 			cam.global_transform = Transform3D(fm.basis, fm.pos + fm.basis * (Vector3(spec["nose_pos"]) + shake * 0.18))
 		_: # F4 Dinamik Takip (hafif yatış ve hız vektörü bağlantılı — ağırlık hissi!)
+			cam.near = 0.8
 			var yaw := fm.yaw_angle()
 			_cam_yaw = lerp_angle(_cam_yaw, yaw, 1.0 - exp(-3.4 * dt))
 			var back := Vector3(-sin(_cam_yaw), 0.0, cos(_cam_yaw))

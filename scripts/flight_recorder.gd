@@ -15,6 +15,25 @@ var status_timer := 0.0
 var _file: FileAccess
 var _accum := 0.0
 const SAMPLE_DT := 1.0 / 60.0
+const MAX_LOG_FILES := 10
+
+
+func _prune_old_logs(dir_abs: String) -> void:
+	var da := DirAccess.open(dir_abs)
+	if da == null:
+		return
+	var files: Array[String] = []
+	da.list_dir_begin()
+	var nm := da.get_next()
+	while nm != "":
+		if not da.current_is_dir() and nm.ends_with(".csv"):
+			files.append(nm)
+		nm = da.get_next()
+	da.list_dir_end()
+	files.sort()
+	while files.size() >= MAX_LOG_FILES:
+		var old_f: String = files.pop_front()
+		da.remove(old_f)
 
 
 func toggle(model_id: String) -> bool:
@@ -30,6 +49,12 @@ func start(model_id: String) -> void:
 		return
 	var dir_abs := ProjectSettings.globalize_path("user://logs" if (OS.get_name() == "Android" or OS.get_name() == "iOS" or OS.has_feature("mobile")) else "res://logs")
 	DirAccess.make_dir_recursive_absolute(dir_abs)
+	var gdi := dir_abs.path_join(".gdignore")
+	if not FileAccess.file_exists(gdi):
+		var gf := FileAccess.open(gdi, FileAccess.WRITE)
+		if gf != null:
+			gf.close()
+	_prune_old_logs(dir_abs)
 	var dt_str := Time.get_datetime_string_from_system(false, false).replace(":", "").replace("-", "").replace("T", "_")
 	var fname := "flight_%s_%s.csv" % [dt_str, model_id]
 	last_path = dir_abs.path_join(fname)

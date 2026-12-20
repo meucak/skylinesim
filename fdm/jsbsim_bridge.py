@@ -180,7 +180,7 @@ class JSBSimBridge:
             self.rpm_prop = "propulsion/engine[0]/n1"
             self.rpm_min = 50.0
             self.rpm_max = 100.0
-        elif self.model in ("T38", "f16", "f15", "X15", "B747", "Concorde", "A4", "F80C", "f104"):
+        elif self.model in ("T38", "f16", "f15", "X15", "B747", "Concorde", "A4", "F80C", "f104", "f22", "A320", "F4N"):
             self.is_jet = True
             self.rpm_prop = "propulsion/engine[0]/n1"
             self.rpm_min = 50.0
@@ -199,6 +199,8 @@ class JSBSimBridge:
                 self.rpm_min, self.rpm_max = 50.0, 100.0
             elif self.model == "DHC6":
                 self.rpm_min, self.rpm_max = 800.0, 2200.0
+            elif self.model == "C130":
+                self.rpm_min, self.rpm_max = 700.0, 1020.0
             else:
                 self.rpm_min, self.rpm_max = 600.0, 2700.0
 

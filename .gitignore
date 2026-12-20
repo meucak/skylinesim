@@ -7,4 +7,6 @@ tools/Godot_*
 tools/godot.zip
 build/*.apk
 build/*.idsig
+build/linux/
+build/*.tar.gz
 *.import.tmp

@@ -1,43 +1,46 @@
-# SkylineSim — 6-DOF Flight Simulator (Linux Desktop & Android Mobile)
+# SkylineSim v2.0 — 6-DOF Flight Simulator (Linux Desktop & Android Mobile)
 
-Godot 4.4.1 (**GL Compatibility / OpenGL 3.3 / GLES3**) görsel katmanı üzerinde çift motorlu gerçekçi uçuş simülatörü:
+Godot 4.4.1 (**GL Compatibility / OpenGL 3.3 / GLES3**) üzerinde çift motorlu gerçekçi uçuş simülatörü:
 - **Masaüstü (Linux):** NASA/FlightGear onaylı C++ **JSBSim 1.3.3** (120 Hz lockstep UDP köprüsü, ~0.28 ms/adım) — Python venv yoksa otomatik olarak dahili PFM motoruna geçer.
-- **Mobil (Android APK):** Dahili saf GDScript **240 Hz 13-Elemanlı PFM** (`AeroModel`, ~0.8 ms/kare) — harici Python/JSBSim kurulumu gerekmez.
+- **Mobil (Android APK):** Dahili saf GDScript **240 Hz 13-Elemanlı PFM** (`AeroModel`).
 
-## Öne Çıkan Özellikler
-- **12 Uçak Filosu:** `Kırlangıç 172P`, `Şahin P-51D`, `Bora T-38`, `Akro T-6`, `Kargo DHC-6`, `F-16 Falcon`, `F-15 Eagle`, `X-15 Rocket`, `B747 Jumbo`, `Concorde SST`, `F-104 Starfighter`, `A-4 Skyhawk`
-- **Gerçek İstanbul–Eskişehir Haritası (236×238 km):** AWS Terrarium DEM (512×512) + Sentinel-2 uydu kaplamaları + yüksek çözünürlüklü havalimanı yamaları + 3 tam 3B havalimanı (`LTFJ`, `LTBY`, `LTBI`)
-- **MIL-STD-1787 HUD:** Kırpılmış Pitch Ladder, Flight Path Marker (FPM), AoA E-Bracket, IAS/ALT şeritleri, pusula, bank yayı, spin kurtarma uyarısı, minimap, Declutter (`FULL`/`CLEAN`/`OFF`) ve renk seçimi
-- **Hareketli Kontrol Yüzeyleri:** Aileron, flap, elevator/elevon, rudder, speedbrake, katlanır iniş takımı, pervane devri, jet afterburner alevi
-- **Mobil Uyarlamalar (Android):**
-  - S13 Scandinavian Cockpit tasarımlı çoklu dokunmatik (**multi-touch**) kontroller: dikey gaz quadrant'ı (WE/AB kademeli), yaylı sanal lövye (Pitch/Roll), yaylı Rudder pedalları, isteğe bağlı **Eğim/Gyro** modu
-  - Sistem düğmeleri: `[TAKIM]`, `[F-]`/`[F+]`, `[H.FRN]`, `[FREN]`, `[TRİM]`, `[SIM/AST]`, `[HUD]`, `[CAM]`, `[II]`
-  - Boş gökyüzünde sürükleyerek F1 kokpit bakışı / F2 orbit kamera + çift parmak pinch zoom
-  - Menüde ve duraklatma ekranında **↻ GÜNCELLE** butonu: Google Drive üzerinden `version.json` kontrolü yapar ve yeni APK varsa doğrudan indirir.
-- **60 Hz Kara Kutu Telemetri Kaydı:** Masaüstünde `res://logs/*.csv`, Android'de `user://logs/*.csv`
+## v2.0.0 Yenilikleri
+- **16 Uçak Filosu (Sculta ile 4 yeni uçak):** `F-22A Raptor`, `Airbus A320neo`, `C-130H Hercules` (4 pervaneli), `F-4N Phantom II` eklendi (mevcut 12 uçak: `Kırlangıç 172P`, `Şahin P-51D`, `Bora T-38`, `Akro T-6`, `Kargo DHC-6`, `F-16C Falcon`, `F-15C Eagle`, `North American X-15`, `Boeing 747-200`, `Concorde SST`, `F-104G Starfighter`, `A-4 Skyhawk`).
+- **Tüm 16 Uçakta 3B Kokpit & Kokpit Kamerası (`F1`):** 4 özgün arketip (`prop_classic`, `fighter_jet`, `airliner`, `cargo_prop`) — canlı hareketli lövye/yoke/sidestick, gaz kolları, rudder pedalları, 3B analog kadranlar ve ibreler, HUD cam combiner, MFD ekranları, uyarı LED'leri (`STL`, `GER`, `AB`, `BRK`), G-kuvveti kafa ataleti, `cam.near = 0.08` ve bakış ortalama (`Home` / mobilde çift tık).
+- **Gerçek Havacılık Ses Sistemi (`AeroAudio`):** FlightGear (GPLv2+) gerçek kayıtlarından normalize edilmiş 13 mono OGG Vorbis ses dosyası (toplam 232 KB!) — 4 motor profili (`piston`, `turboprop`, `fighter_jet`, `airliner_jet`), afterburner, rüzgar, stall/buffet uğultusu, iniş takımı hidroliği, flap motoru, stall kornası, touchdown lastik cırtı, kokpit switch tıkı ve waypoint geçiş çanı + `"Aircraft"` ses veri yolunda **1650 Hz LowPassFilter** ile kokpit içi boğuk kabin akustiği.
+- **Açılır Uydu Haritası & Uçuş Planı (`P` / `[MAP]` / Minimap tıkla):** İndirilen gerçek `sat_base.jpg` + yüksek çözünürlüklü `sat_ltfj.jpg` ve `sat_esk.jpg` uydu görüntüleri Web-Mercator piksel hassasiyetinde birleştirildi. Pan, pinch-zoom, dokun/tıkla waypoint ekleme, 4 hazır rota (`İST→ESK`, `DİREKT`, `BOĞAZ`, `ULUDAĞ`), canlı breadcrumb izi, otomatik waypoint geçişi, HUD pusula bearing bug, NAV kutusu ve 3B waypoint elması.
+- **Tam Mobil Adaptasyon & Kaza Kurtarma:**
+  - Kalıcı **`SettingsStore` (`user://settings.cfg`)** ve S13 **`⚙ AYARLAR`** modalı: ayarlanabilir **Joystick (Lövye) Boyutu (`%65–%165`)**, **Buton & UI Ölçeği (`%75–%145`)**, **Kontrol Opaklığı**, **Sol El Modu**, **Yüzer (Floating) Joystick**, **Expo hassasiyeti**, **Eğim/Gyro**, **Pitch ters**, **Grafik Kalitesi**, **V-Sync** ve **Ana Ses**.
+  - Çentik/safe-area korumalı kontroller, `[☰ MENÜ]` (ESC gibi), Android geri tuşu desteği (`NOTIFICATION_WM_GO_BACK_REQUEST`), 2 sütunlu responsive duraklatma menüsü, hangar dokunmatik döndürme.
+  - **Kaza Kurtarma Ekranı (`crash_layer`):** Kaza sonrası klavyesiz mobil cihazlarda büyük dokunmatik **`↺ PİSTTE YENİDEN BAŞLA`**, **`✈ HAVADA YENİDEN BAŞLA`** ve **`☰ DURAKLATMA MENÜSÜ / HANGAR`** butonları + uçuş süresi, hız ve maksimum G özeti.
+  - Mobilde klavye ipuçları otomatik gizlenir.
+- **Linux Optimizasyonu (Alan & Akıcılık):**
+  - Önceden pişirilmiş normal haritalar (`dem_normal.png`, `patch_normal.png`) ile başlangıç donması kaldırıldı (`WORLD_BUILD_MS ≈ 309 ms`).
+  - Pist boyaları, ışıklar ve stopway blokları **`MultiMeshInstance3D`** ile gruplandı (500+ yerine **129 draw call**).
+  - 3 kalite kademesi (`DÜŞÜK`, `DENGELİ`, `YÜKSEK`) + zayıf GPU otomatik `DÜŞÜK` (GeForce 315M / NVA8 / llvmpipe).
+  - `logs/` dizinine `.gdignore` ve `MAX_LOG_FILES=10` otomatik temizlik (20 MB -> 12 KB).
+  - Lean `Linux x86_64` export preset + `run_linux.sh` release öncelikli çalıştırma + harici binary yanında `.venv/fdm` otomatik bulma.
 
 ## Masaüstü Kontrolleri
 - **Uçuş:** `W / S` (`↑ / ↓`) Pitch · `A / D` (`← / →`) Roll · `Q / E` Rudder · `Shift / Ctrl` (`PgUp/PgDn`) Gaz · `[ / ]` Pervane RPM · `M` Fare lövyesi · `I` Pitch ters
 - **Trim:** `Alt + WASD / QE` · `Alt + T` Sıfırla · `Alt + 6` P-51 kalkış trimi
-- **Sistemler:** `G` İniş takımı · `F` Flap indir / `V` Flap topla · `B` Hava freni · `Space` Teker freni · `Z / X` Diferansiyel fren · `H` SIM/ASSIST · `N` Hava durumu
-- **Kamera & Arayüz:** `F1` Kokpit · `F2` Orbit · `F3` Flyby · `F4` Takip · `F5` Burun · `C` Sırala · `U` Declutter · `Y` HUD rengi · `K` Tuş rehberi · `0` Telemetri kaydı · `F10` Dokunmatik önizleme · `R` Pist · `T` Havada · `Esc` Duraklat
+- **Sistemler:** `G` İniş takımı · `F` Flap indir / `V` Flap topla · `B` Hava freni · `Space` Fren · `Z / X` Sol/Sağ fren · `H` SIM/ASSIST · `N` Hava
+- **Kameralar:** `F1` 3B Kokpit (`Home` ortalama) · `F2` Orbit · `F3` Flyby · `F4` Takip · `F5` Burun · `C` Sırayla
+- **Harita & Arayüz:** `P` Uydu Harita & Uçuş Planı · `U` HUD Declutter · `Y` HUD Rengi · `0` Telemetri CSV · `K` Tuş rehberi · `F10` Dokunmatik önizleme · `R` Pist · `T` Havada · `Esc` Menü
+
+## Ses Lisansları
+Gerçek havacılık sesleri FlightGear açık kaynak uçak depolarından (GPLv2+) alınmıştır; detaylar `assets/audio/CREDITS.txt` dosyasındadır.
 
 ## Doğrulama Testleri
 ```bash
-# Saf GDScript PFM 240Hz doğrulaması (12 uçak)
-godot4 --headless --path . -s tests/test_pfm.gd
-
-# Mobil entegrasyon (dual-backend, TouchControls, AppUpdater, MenuUI)
-godot4 --headless --path . -s tests/test_mobile.gd
-
-# Masaüstü JSBSim doğrulaması (opsiyonel .venv)
+./tools/Godot_v4.4.1-stable_linux.x86_64 --headless --path . --script tests/test_mobile.gd
+./tools/Godot_v4.4.1-stable_linux.x86_64 --headless --path . --script tests/test_pfm.gd
+./tools/Godot_v4.4.1-stable_linux.x86_64 --headless --path . --script tests/test_aero.gd
 .venv/bin/python tests/test_jsbsim_validation.py
 ```
 
-## Android APK Derleme & Drive Yayınlama
+## Build & Yayın (Android APK + Linux Release)
 ```bash
-# Tek komutla sürüm artır, APK derle ve Google Drive'a yükle:
-./tools/publish_drive.sh 2 "1.1.0" "Sürüm notları..."
+./tools/publish_drive.sh 2 2.0.0 "Sürüm notları..."
+godot4 --headless --path . --export-release "Linux" build/linux/skylinesim.x86_64
 ```
-
-> **Android Kurulum Notu:** İlk kurulumda Android *"Bilinmeyen kaynaklardan uygulama yükle"* izni isteyebilir. Menüdeki **↻ GÜNCELLE** butonu `version.json` dosyasını kontrol eder; yeni sürüm bulunduğunda **İNDİR VE YÜKLE** ile en güncel APK'yı doğrudan Google Drive'dan indirir.

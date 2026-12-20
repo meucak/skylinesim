@@ -58,6 +58,7 @@ data = {
     "versionCode": int(code),
     "versionName": name,
     "apkUrl": url,
+    "driveFolderUrl": "https://drive.google.com/drive/folders/1zcr90E3t6xZNA1iYg3tFj3kgceuucTsL",
     "sizeMb": float(size_mb),
     "notes": notes,
     "updatedAt": datetime.datetime.utcnow().isoformat() + "Z",

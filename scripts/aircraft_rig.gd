@@ -4,6 +4,7 @@ extends Node3D
 ## Aileron (L/R), Flap (L/R), Elevator, Rudder, Airbrake/Speedbrake (L/R), Katlanır İniş Takımı, Pervane, AB.
 
 var model_root: Node3D
+var cockpit_root: CockpitBuilder
 var prop_pivots: Array[Node3D] = []
 var burner_nodes: Array[Node3D] = []
 var gear_node: Node3D
@@ -29,6 +30,7 @@ var sb_r_pv: Node3D
 func load_aircraft(spec: Dictionary) -> void:
 	for c in get_children():
 		c.queue_free()
+	cockpit_root = null
 	prop_pivots.clear()
 	burner_nodes.clear()
 	gear_node = null
@@ -76,6 +78,14 @@ func load_aircraft(spec: Dictionary) -> void:
 
 	_attach_control_surfaces(spec)
 
+	# 3B Kokpit (F1 kokpit kamerasında aktif, dış kameralarda gizli!)
+	cockpit_root = CockpitBuilder.new()
+	cockpit_root.name = "cockpit_3d"
+	cockpit_root.position = Vector3(spec["cockpit_pos"])
+	cockpit_root.build(spec)
+	cockpit_root.visible = false
+	add_child(cockpit_root)
+
 
 func _make_hinged_panel(pivot_pos: Vector3, panel_size: Vector3, panel_offset: Vector3, col: Color, name_: String) -> Node3D:
 	var pv := Node3D.new()
@@ -116,6 +126,10 @@ func _attach_control_surfaces(spec: Dictionary) -> void:
 		"concorde_sst": {"wy": 1.69, "wz": 11.52, "ax": 4.75, "aw": 2.40, "fx": 2.25, "fw": 2.15, "ez": 11.51, "ey": 1.72, "ew": 2.15, "elevon_delta": true, "rz": 13.34, "ry": 3.75, "rh": 2.90, "sby": 1.98, "sbz": 4.80},
 		"f104_starfighter": {"wy": 1.25, "wz": 3.20, "fy": 1.46, "fz": 3.43, "ax": 2.35, "aw": 1.40, "fx": 1.15, "fw": 1.10, "ez": 8.04, "ey": 4.02, "ew": 3.20, "rz": 8.18, "ry": 2.90, "rh": 2.10, "sby": 1.48, "sbz": 4.10},
 		"a4_skyhawk": {"wy": 1.28, "wz": 3.75, "fy": 1.28, "fz": 3.73, "ax": 2.95, "aw": 1.85, "fx": 1.35, "fw": 1.45, "ez": 6.00, "ey": 1.94, "ew": 3.90, "rz": 5.93, "ry": 3.10, "rh": 2.20, "sby": 1.62, "sbz": 3.40},
+		"f22_raptor": {"wy": 1.50, "wz": 4.25, "fy": 1.50, "fz": 4.35, "ax": 4.65, "aw": 2.40, "fx": 2.15, "fw": 1.90, "ez": 8.45, "ey": 1.46, "ew": 5.80, "rz": 8.35, "ry": 3.30, "rh": 2.35, "rud_x": 1.55, "sby": 1.60, "sbz": 4.00},
+		"airbus_a320": {"wy": 2.80, "wz": 4.45, "fy": 2.80, "fz": 3.15, "ax": 12.2, "aw": 4.60, "fx": 5.80, "fw": 5.20, "ez": 17.4, "ey": 3.98, "ew": 9.80, "rz": 17.6, "ry": 7.80, "rh": 5.20, "sby": 3.60, "sbz": 3.20},
+		"c130_hercules": {"wy": 4.80, "wz": 1.55, "fy": 4.80, "fz": 1.95, "ax": 15.2, "aw": 5.60, "fx": 6.80, "fw": 6.00, "ez": 14.3, "ey": 4.40, "ew": 13.0, "rz": 14.6, "ry": 8.20, "rh": 6.00, "sby": 2.80, "sbz": 2.00},
+		"f4_phantom": {"wy": 1.38, "wz": 3.65, "fy": 1.38, "fz": 3.55, "ax": 3.40, "aw": 1.75, "fx": 1.90, "fw": 1.45, "ez": 8.35, "ey": 1.25, "ew": 5.20, "rz": 8.55, "ry": 3.65, "rh": 2.50, "sby": 1.60, "sbz": 3.80},
 	}
 	var c: Dictionary = cfg.get(id, cfg["mustang_p51"])
 	var wy: float = c["wy"]
@@ -157,13 +171,20 @@ func _attach_control_surfaces(spec: Dictionary) -> void:
 	sb_r_pv = _make_hinged_panel(Vector3( 0.62, float(c["sby"]), float(c["sbz"])), Vector3(0.06, 0.42, 0.95), Vector3(0, 0, 0.46), c_sb, "sb_r")
 
 
-func set_cockpit_hidden(hidden: bool) -> void:
+func set_cockpit_hidden(in_cockpit: bool) -> void:
+	if cockpit_root != null:
+		cockpit_root.visible = in_cockpit
 	if model_root == null:
 		return
 	for n in ["canopy", "fuselage"]:
 		var nd := model_root.find_child(n, true, false) as Node3D
 		if nd != null:
-			nd.visible = not hidden
+			nd.visible = not in_cockpit
+
+
+func update_cockpit(fm: JSBSimClient, dt: float) -> void:
+	if cockpit_root != null and cockpit_root.visible:
+		cockpit_root.update_instruments(fm, dt)
 
 
 func animate(

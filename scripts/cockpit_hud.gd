@@ -11,6 +11,8 @@ extends CanvasLayer
 ## - [U] Declutter (FULL / CLEAN / OFF) · [Y] HUD Rengi (YEŞİL / KEHRİBAR / CAMGÖBEĞİ)
 ## - Sağ üst Minimap + "R ●" telemetri kayıt rozeti · Sağ alt STICK & SURFACES silüeti
 
+signal minimap_clicked
+
 const C_PANEL := Color(0.025, 0.032, 0.040, 0.78)
 const C_BORDER := Color(0.18, 0.22, 0.26, 0.85)
 const C_INK := Color(0.95, 0.96, 0.97, 0.97)
@@ -44,7 +46,9 @@ var key_sheet: Control
 var fm: JSBSimClient
 var world: WorldBuilder
 var recorder: FlightRecorder
+var flight_plan: FlightPlan
 var cam: Camera3D
+var _sat_tex: Texture2D
 var cam_mode := 3
 var cam_name := "F4 TAKİP"
 var plane_name := ""
@@ -55,6 +59,9 @@ var declutter_mode := 0  # 0=FULL, 1=CLEAN, 2=OFF
 var hud_color_idx := 0
 var touch_active := false
 
+var _font: Font
+var _map_t := 0.0
+var _ctrl_t := 0.0
 var _pulse_t := 0.0
 var _prev_ias := 0.0
 var _ias_accel := 0.0  # kt/s filtrelenmiş ivme
@@ -66,6 +73,7 @@ var _fps_shown := 0
 
 
 func _ready() -> void:
+	_font = ThemeDB.fallback_font
 	gloc_rect = ColorRect.new()
 	gloc_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	gloc_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -148,9 +156,14 @@ func _ready() -> void:
 
 	minimap = Control.new()
 	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	minimap.position = Vector2(-190, 14)
-	minimap.size = Vector2(174, 174)
-	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	minimap.position = Vector2(-156, 12)
+	minimap.size = Vector2(144, 144)
+	minimap.mouse_filter = Control.MOUSE_FILTER_STOP
+	minimap.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			minimap_clicked.emit()
+		elif ev is InputEventScreenTouch and ev.pressed:
+			minimap_clicked.emit())
 	minimap.draw.connect(_draw_minimap)
 	add_child(minimap)
 
@@ -200,14 +213,17 @@ func refresh(dt := 0.016) -> void:
 	# Üst durum mesajı
 	if fm.crashed:
 		var reason := fm.crash_reason if fm.crash_reason != "" else "KAZA"
-		msg_lbl.text = "%s  ·  [R] PİST  ·  [T] HAVADA  ·  [ESC] DURAKLAT" % reason
+		if touch_active:
+			msg_lbl.text = "%s  ·  YENİDEN BAŞLAT SEÇİN" % reason
+		else:
+			msg_lbl.text = "%s  ·  [R] PİST  ·  [T] HAVADA  ·  [ESC] DURAKLAT" % reason
 		msg_lbl.add_theme_color_override("font_color", C_RED)
 	elif fm.out_stall:
 		var side_txt := " · SOL KANAT" if fm.out_stall_asym < -0.4 else (" · SAĞ KANAT" if fm.out_stall_asym > 0.4 else "")
 		msg_lbl.text = "STALL — BURNU İNDİR / GAZ VER" + side_txt
 		msg_lbl.add_theme_color_override("font_color", C_RED)
 	elif world.gates_passed == world.gates.size() and world.gates.size() > 0:
-		msg_lbl.text = "PARKUR TAMAMLANDI · [R] TEKRAR"
+		msg_lbl.text = "PARKUR TAMAMLANDI" if touch_active else "PARKUR TAMAMLANDI · [R] TEKRAR"
 		msg_lbl.add_theme_color_override("font_color", _hud_col())
 	elif recorder != null and recorder.status_timer > 0.0:
 		msg_lbl.text = recorder.last_status
@@ -220,9 +236,15 @@ func refresh(dt := 0.016) -> void:
 	if not fm.crashed and not fm.out_on_ground and absf(r_rad) > 0.72 and fm.out_ias_kt < 190.0:
 		var blink_on := sin(_pulse_t * 10.0) > -0.25
 		if r_rad < 0.0:
-			spin_lbl.text = "◄◄ SOL SPİN — [E] SAĞ PEDAL + [W] BURUN" if blink_on else "SOL SPİN — [E] SAĞ PEDAL"
+			if touch_active:
+				spin_lbl.text = "◄◄ SOL SPİN — SAĞ RUDDER + BURUN AŞAĞI" if blink_on else "SOL SPİN — SAĞ RUDDER"
+			else:
+				spin_lbl.text = "◄◄ SOL SPİN — [E] SAĞ PEDAL + [W] BURUN" if blink_on else "SOL SPİN — [E] SAĞ PEDAL"
 		else:
-			spin_lbl.text = "SAĞ SPİN — [Q] SOL PEDAL + [W] BURUN ►►" if blink_on else "SAĞ SPİN — [Q] SOL PEDAL"
+			if touch_active:
+				spin_lbl.text = "SAĞ SPİN — SOL RUDDER + BURUN AŞAĞI ►►" if blink_on else "SAĞ SPİN — SOL RUDDER"
+			else:
+				spin_lbl.text = "SAĞ SPİN — [Q] SOL PEDAL + [W] BURUN ►►" if blink_on else "SAĞ SPİN — [Q] SOL PEDAL"
 		spin_lbl.visible = declutter_mode < 2
 	else:
 		spin_lbl.visible = false
@@ -261,12 +283,16 @@ func refresh(dt := 0.016) -> void:
 	warn_lbl.visible = hud_on
 	warn_lbl.position = Vector2(-300, -76 if touch_active else -48)
 	minimap.visible = is_full
+	var mm_sz := 134.0 if (touch_active or vp.x < 960.0) else 164.0
+	minimap.position = Vector2(-mm_sz - 12.0, 12.0)
+	minimap.size = Vector2(mm_sz, mm_sz)
 	ctrl_ind.visible = is_full and show_controls and not touch_active
 	key_sheet.visible = show_keys
 
 	var is_rec := recorder != null and recorder.recording
 	rec_badge.visible = is_rec
 	if is_rec:
+		rec_badge.position = Vector2(-mm_sz - 146.0, 14.0)
 		rec_badge.queue_redraw()
 	_fps_t += dt
 	if _fps_t >= 0.5:
@@ -275,14 +301,20 @@ func refresh(dt := 0.016) -> void:
 	if hud_on:
 		pitch_box.queue_redraw()
 		glass_layer.queue_redraw()
-		var meta_sig := "%s|%d|%s|%d|%d|%d|%d" % [plane_name, int(fm.mode), cam_name, world.gates_passed, declutter_mode, hud_color_idx, _fps_shown]
+		var meta_sig := "%s|%d|%s|%d|%d|%d|%d|%d" % [plane_name, int(fm.mode), cam_name, world.gates_passed, declutter_mode, hud_color_idx, _fps_shown, 1 if touch_active else 0]
 		if meta_sig != _last_meta_sig:
 			_last_meta_sig = meta_sig
 			meta_bar.queue_redraw()
 	if is_full:
-		minimap.queue_redraw()
-		if show_controls:
-			ctrl_ind.queue_redraw()
+		_map_t += dt
+		if _map_t >= 0.05:
+			_map_t = 0.0
+			minimap.queue_redraw()
+		if show_controls and not touch_active:
+			_ctrl_t += dt
+			if _ctrl_t >= 0.033:
+				_ctrl_t = 0.0
+				ctrl_ind.queue_redraw()
 	if show_keys != _last_keys_vis:
 		_last_keys_vis = show_keys
 		if show_keys:
@@ -296,8 +328,10 @@ func _hline(c: Control, a: Vector2, b: Vector2, col: Color, w := 1.6) -> void:
 
 
 func _hstr(c: Control, pos: Vector2, txt: String, fsz: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
-	c.draw_string(ThemeDB.fallback_font, pos + Vector2(1, 1), txt, align, width, fsz, C_SHADOW)
-	c.draw_string(ThemeDB.fallback_font, pos, txt, align, width, fsz, col)
+	if _font == null:
+		_font = ThemeDB.fallback_font
+	c.draw_string(_font, pos + Vector2(1, 1), txt, align, width, fsz, C_SHADOW)
+	c.draw_string(_font, pos, txt, align, width, fsz, col)
 
 
 func _hrect_outline(c: Control, r: Rect2, col: Color, w := 1.4) -> void:
@@ -484,6 +518,8 @@ func _draw_glass() -> void:
 
 	# 6) Alt Yay Yatış Açısı (Bank Scale)
 	_draw_bank_scale(cc, minf(tape_h * 0.5 + 24.0, sz.y * 0.43), hc)
+	_draw_wp_marker_3d()
+	_draw_nav_box(sz)
 
 	# 7) Ground Proximity / Pull-Up Breakaway "X"
 	var agl_ft := maxf(fm.out_agl * M_TO_FT, 0.0)
@@ -641,6 +677,58 @@ func _draw_heading_tape(center: Vector2, width: float, hc: Color) -> void:
 	if absf(tr_px) > 1.5:
 		_hline(glass_layer, Vector2(center.x, tr_y), Vector2(center.x + tr_px, tr_y), tr_col, 3.0)
 
+	# Uçuş Planı Bearing Bug (pusula üzerinde aktif WP yönü!)
+	if flight_plan != null and fm != null:
+		var nav := flight_plan.get_nav_info(fm.pos, fm.out_speed)
+		if bool(nav.get("has_wp", false)):
+			var diff := wrapf(float(nav["brg_deg"]) - hdg, -180.0, 180.0)
+			var bx_wp := center.x + clampf(diff, -32.0, 32.0) * px_per_deg
+			var mc := Color(1.0, 0.36, 0.90, 0.95)
+			glass_layer.draw_colored_polygon(PackedVector2Array([
+				Vector2(bx_wp, center.y - 2),
+				Vector2(bx_wp - 6, center.y - 10),
+				Vector2(bx_wp + 6, center.y - 10),
+			]), mc)
+
+
+func _draw_wp_marker_3d() -> void:
+	if flight_plan == null or fm == null or cam == null:
+		return
+	var nav := flight_plan.get_nav_info(fm.pos, fm.out_speed)
+	if not bool(nav.get("has_wp", false)):
+		return
+	var wp3: Vector3 = nav["wp_pos_3d"]
+	if cam.is_position_behind(wp3):
+		return
+	var p := cam.unproject_position(wp3)
+	var sz := glass_layer.size
+	if p.x < 12.0 or p.x > sz.x - 12.0 or p.y < 12.0 or p.y > sz.y - 12.0:
+		return
+	var mc := Color(1.0, 0.36, 0.90, 0.92)
+	var r := 8.0
+	glass_layer.draw_polyline(PackedVector2Array([
+		p + Vector2(0, -r), p + Vector2(r, 0), p + Vector2(0, r), p + Vector2(-r, 0), p + Vector2(0, -r)
+	]), mc, 1.8)
+	_hstr(glass_layer, p + Vector2(11, 4), "%s %.1fNM" % [str(nav["name"]), float(nav["dist_nm"])], 10, mc)
+
+
+func _draw_nav_box(_sz: Vector2) -> void:
+	if flight_plan == null or fm == null:
+		return
+	var nav := flight_plan.get_nav_info(fm.pos, fm.out_speed)
+	if not bool(nav.get("has_wp", false)):
+		return
+	var ete_s := float(nav["ete_s"])
+	var ete_txt := "--:--" if ete_s < 0.0 else ("%02d:%02d" % [int(ete_s) / 60, int(ete_s) % 60])
+	var txt := "NAV %s · %.1f NM · BRG %03d° · ETE %s" % [
+		str(nav["name"]), float(nav["dist_nm"]), int(round(float(nav["brg_deg"]))) % 360, ete_txt
+	]
+	var y := 44.0 if not touch_active else 58.0
+	var bw := maxf(260.0, txt.length() * 6.5 + 16.0)
+	glass_layer.draw_rect(Rect2(14, y, bw, 22), Color(0.025, 0.032, 0.042, 0.68))
+	glass_layer.draw_rect(Rect2(14, y, 3, 22), Color(1.0, 0.36, 0.90, 0.95))
+	_hstr(glass_layer, Vector2(22, y + 15), txt, 11, Color(1.0, 0.68, 0.95, 0.98))
+
 
 func _draw_bank_scale(cc: Vector2, rad: float, hc: Color) -> void:
 	# Alt yarım yay (-60° .. +60° yatış)
@@ -781,6 +869,7 @@ func _draw_keysheet() -> void:
 		["U  ·  Y", "HUD Declutter (FULL/CLEAN/OFF) · Renk (G/A/C)"],
 		["0 (SIFIR)", "Kara Kutu Telemetri Kaydı Başlat / Durdur (CSV)"],
 		["F1 – F5  /  C", "Kamera (Kokpit FPV · Orbit · Flyby · Takip · Burun)"],
+		["P  ·  HOME", "Uydu Harita & Uçuş Planı  ·  Kokpit Bakış Ortala"],
 		["M · H · N · R/T/L", "Fare Lövye · Sim/Assist · Hava · LTFJ / Havada / LTBY"],
 	]
 	for i in rows.size():
@@ -797,31 +886,77 @@ func _world_to_map(wx: float, wz: float, c: Vector2, r: float) -> Vector2:
 	return c + p
 
 
+func _ensure_sat_tex() -> void:
+	if _sat_tex != null:
+		return
+	var p := WorldBuilder.MAP_DIR + "/sat_base.jpg"
+	if ResourceLoader.exists(p):
+		_sat_tex = load(p) as Texture2D
+	if _sat_tex == null:
+		var img := Image.load_from_file(ProjectSettings.globalize_path(p))
+		if img != null and not img.is_empty():
+			_sat_tex = ImageTexture.create_from_image(img)
+
+
 func _draw_minimap() -> void:
 	if fm == null or world == null:
 		return
+	_ensure_sat_tex()
 	var hc := _hud_col()
 	var sz := minimap.size
 	var c := sz * 0.5
 	var r := sz.x * 0.5
-	minimap.draw_circle(c, r, C_PANEL)
-	minimap.draw_arc(c, r - 1.0, 0, TAU, 44, Color(hc.r, hc.g, hc.b, 0.55), 1.4)
-	minimap.draw_arc(c, (r - 12.0) * 0.5, 0, TAU, 32, Color(hc.r, hc.g, hc.b, 0.18), 1.0)
-	minimap.draw_string(ThemeDB.fallback_font, Vector2(c.x - 4, 14), "K", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, hc)
+	minimap.draw_rect(Rect2(Vector2.ZERO, sz), C_PANEL)
+
+	# Gerçek uydu görüntüsü altlık (uçağın etrafında ±MAP_RANGE penceresi, güvenli kırpma!)
+	if _sat_tex != null:
+		var uv0 := world.xz_to_sat_uv(fm.pos.x - MAP_RANGE, fm.pos.z - MAP_RANGE)
+		var uv1 := world.xz_to_sat_uv(fm.pos.x + MAP_RANGE, fm.pos.z + MAP_RANGE)
+		var tw := float(_sat_tex.get_width())
+		var th := float(_sat_tex.get_height())
+		var x0 := clampf(uv0.x * tw, 0.0, tw - 1.0)
+		var y0 := clampf(uv0.y * th, 0.0, th - 1.0)
+		var x1 := clampf(uv1.x * tw, x0 + 1.0, tw)
+		var y1 := clampf(uv1.y * th, y0 + 1.0, th)
+		var src := Rect2(x0, y0, x1 - x0, y1 - y0)
+		minimap.draw_texture_rect_region(_sat_tex, Rect2(Vector2(2, 2), sz - Vector2(4, 4)), src, Color(0.85, 0.92, 0.88, 0.88))
+
+	minimap.draw_rect(Rect2(Vector2.ZERO, sz), Color(hc.r, hc.g, hc.b, 0.72), false, 1.5)
+	minimap.draw_arc(c, (r - 12.0) * 0.5, 0, TAU, 32, Color(hc.r, hc.g, hc.b, 0.28), 1.0)
+	_hstr(minimap, Vector2(c.x - 4, 14), "K", 10, hc)
+	_hstr(minimap, Vector2(6, sz.y - 6), "HARİTA", 8, Color(0.24, 0.88, 1.0, 0.92))
+
+	# Uçuş Planı izi ve rotası
+	if flight_plan != null and flight_plan.trail.size() >= 2:
+		var tpts := PackedVector2Array()
+		for tp in flight_plan.trail:
+			tpts.append(_world_to_map(tp.x, tp.y, c, r))
+		minimap.draw_polyline(tpts, Color(0.22, 0.90, 1.0, 0.65), 1.5)
+	if flight_plan != null and not flight_plan.waypoints.is_empty():
+		var wpts := PackedVector2Array()
+		for wp in flight_plan.waypoints:
+			var wp2: Vector2 = wp["pos"]
+			wpts.append(_world_to_map(wp2.x, wp2.y, c, r))
+		if wpts.size() >= 2:
+			minimap.draw_polyline(wpts, Color(1.0, 0.36, 0.90, 0.92), 2.0)
+		for i in flight_plan.waypoints.size():
+			var wp: Dictionary = flight_plan.waypoints[i]
+			var col := Color(0.23, 1.0, 0.45) if bool(wp["passed"]) else (Color(0.83, 0.69, 0.22) if i == flight_plan.active_idx else Color(1.0, 0.36, 0.90))
+			minimap.draw_circle(wpts[i], 3.2, col)
 
 	for i in world.gates.size():
 		var g0: Vector3 = world.gates[i]["pos"]
 		var g1: Vector3 = world.gates[(i + 1) % world.gates.size()]["pos"]
-		minimap.draw_line(_world_to_map(g0.x, g0.z, c, r), _world_to_map(g1.x, g1.z, c, r), Color(1, 1, 1, 0.12), 1.0)
+		minimap.draw_line(_world_to_map(g0.x, g0.z, c, r), _world_to_map(g1.x, g1.z, c, r), Color(1, 1, 1, 0.14), 1.0)
 	for g in world.gates:
 		var gp: Vector3 = g["pos"]
 		var col := hc if g["passed"] else C_AMBER
-		minimap.draw_circle(_world_to_map(gp.x, gp.z, c, r), 3.0, col)
+		minimap.draw_circle(_world_to_map(gp.x, gp.z, c, r), 2.6, col)
 	for lm in world.landmarks:
 		var pv: Vector2 = lm["pos"]
 		var mp := _world_to_map(pv.x, pv.y, c, r)
-		minimap.draw_rect(Rect2(mp - Vector2(3.5, 3.5), Vector2(7, 7)), lm["col"])
-		minimap.draw_string(ThemeDB.fallback_font, mp + Vector2(6, 3), str(lm["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, lm["col"])
+		minimap.draw_rect(Rect2(mp - Vector2(3, 3), Vector2(6, 6)), lm["col"])
+		_hstr(minimap, mp + Vector2(5, 3), str(lm["name"]), 8, lm["col"])
 	var fwd := -fm.basis.z
 	var f2 := Vector2(fwd.x, fwd.z)
 	if f2.length_squared() < 1e-4:
