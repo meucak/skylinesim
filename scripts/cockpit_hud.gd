@@ -1,0 +1,833 @@
+class_name CockpitHUD
+extends CanvasLayer
+## MIL-STD-1787 / DCS / Falcon BMS esintili Profesyonel Uçuş HUD'u:
+## - Kırpılmış (clipped) merkez Pitch Ladder (pozitif düz, negatif kesikli, uçlar ufka döner)
+## - Gerçek Flight Path Marker (Velocity Vector "kuş") + Waterline + AoA E-Bracket
+## - Sol kayan IAS KT şeridi + stall bandı + 10 sn hızlanma oku (Energy Caret)
+## - Sağ kayan ALT FT şeridi + RALT (AGL FT) + VS FPM
+## - Üst kayan HDG pusula şeridi + canlı Turn-Rate barı
+## - Alt yay Bank Angle (yatış) göstergesi
+## - Spinde net yön + pedal komutu ("◄◄ SOL SPİN — [E] SAĞ PEDAL") ve PULL UP "X"
+## - [U] Declutter (FULL / CLEAN / OFF) · [Y] HUD Rengi (YEŞİL / KEHRİBAR / CAMGÖBEĞİ)
+## - Sağ üst Minimap + "R ●" telemetri kayıt rozeti · Sağ alt STICK & SURFACES silüeti
+
+const C_PANEL := Color(0.025, 0.032, 0.040, 0.78)
+const C_BORDER := Color(0.18, 0.22, 0.26, 0.85)
+const C_INK := Color(0.95, 0.96, 0.97, 0.97)
+const C_MUTED := Color(0.62, 0.68, 0.72, 0.90)
+const C_SHADOW := Color(0.0, 0.0, 0.0, 0.62)
+const C_AMBER := Color(1.00, 0.70, 0.16, 0.98)
+const C_RED := Color(1.00, 0.24, 0.24, 0.98)
+const HUD_COLORS: Array[Color] = [
+	Color(0.23, 1.00, 0.45, 0.95),  # MIL Fosfat Yeşili
+	Color(1.00, 0.72, 0.18, 0.95),  # Kehribar (bulut/kar)
+	Color(0.22, 0.90, 1.00, 0.95),  # Sivil/Camgöbeği
+]
+const HUD_COLOR_NAMES: Array[String] = ["YEŞİL", "KEHRİBAR", "CYAN"]
+const DECLUTTER_NAMES: Array[String] = ["FULL", "CLEAN", "OFF"]
+const M_TO_FT := 3.28084
+const MPS_TO_FPM := 196.8504
+const MAP_RANGE := 22000.0
+
+var gloc_rect: ColorRect
+var glass_layer: Control
+var pitch_box: Control
+var meta_bar: Control
+var msg_lbl: Label
+var warn_lbl: Label
+var spin_lbl: Label
+var rec_badge: Control
+var ctrl_ind: Control
+var minimap: Control
+var key_sheet: Control
+
+var fm: JSBSimClient
+var world: WorldBuilder
+var recorder: FlightRecorder
+var cam: Camera3D
+var cam_mode := 3
+var cam_name := "F4 TAKİP"
+var plane_name := ""
+var show_controls := true
+var show_keys := false
+var joy_name := ""
+var declutter_mode := 0  # 0=FULL, 1=CLEAN, 2=OFF
+var hud_color_idx := 0
+var touch_active := false
+
+var _pulse_t := 0.0
+var _prev_ias := 0.0
+var _ias_accel := 0.0  # kt/s filtrelenmiş ivme
+var _init_ias := false
+var _last_meta_sig := ""
+var _last_keys_vis := false
+var _fps_t := 0.0
+var _fps_shown := 0
+
+
+func _ready() -> void:
+	gloc_rect = ColorRect.new()
+	gloc_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	gloc_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gloc_rect.color = Color(0, 0, 0, 0)
+	add_child(gloc_rect)
+
+	# Kırpılmış merkez combiner (Pitch Ladder dış şeritlere taşmaz!)
+	pitch_box = Control.new()
+	pitch_box.clip_contents = true
+	pitch_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pitch_box.draw.connect(_draw_pitch_ladder)
+	add_child(pitch_box)
+
+	# Tam ekran HUD cam katmanı (FPM, şeritler, pusula, bank yayı, corner telemetri)
+	glass_layer = Control.new()
+	glass_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	glass_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glass_layer.draw.connect(_draw_glass)
+	add_child(glass_layer)
+
+	# Sol üst ince meta satırı
+	meta_bar = Control.new()
+	meta_bar.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	meta_bar.position = Vector2(14, 12)
+	meta_bar.size = Vector2(560, 26)
+	meta_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	meta_bar.draw.connect(_draw_meta_bar)
+	add_child(meta_bar)
+
+	# Sağ üstte minimap'in hemen solunda "R ●" telemetri kayıt rozeti
+	rec_badge = Control.new()
+	rec_badge.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	rec_badge.position = Vector2(-334, 14)
+	rec_badge.size = Vector2(124, 34)
+	rec_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rec_badge.draw.connect(_draw_rec_badge)
+	rec_badge.visible = false
+	add_child(rec_badge)
+
+	msg_lbl = Label.new()
+	msg_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	msg_lbl.position = Vector2(-300, 92)
+	msg_lbl.custom_minimum_size = Vector2(600, 32)
+	msg_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	msg_lbl.add_theme_font_size_override("font_size", 20)
+	msg_lbl.add_theme_color_override("font_color", C_AMBER)
+	msg_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	msg_lbl.add_theme_constant_override("outline_size", 5)
+	add_child(msg_lbl)
+
+	spin_lbl = Label.new()
+	spin_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	spin_lbl.position = Vector2(-300, 126)
+	spin_lbl.custom_minimum_size = Vector2(600, 30)
+	spin_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	spin_lbl.add_theme_font_size_override("font_size", 19)
+	spin_lbl.add_theme_color_override("font_color", C_RED)
+	spin_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	spin_lbl.add_theme_constant_override("outline_size", 5)
+	add_child(spin_lbl)
+
+	warn_lbl = Label.new()
+	warn_lbl.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	warn_lbl.position = Vector2(-300, -48)
+	warn_lbl.custom_minimum_size = Vector2(600, 22)
+	warn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	warn_lbl.add_theme_font_size_override("font_size", 12)
+	warn_lbl.add_theme_color_override("font_color", C_AMBER)
+	warn_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	warn_lbl.add_theme_constant_override("outline_size", 4)
+	add_child(warn_lbl)
+
+	ctrl_ind = Control.new()
+	ctrl_ind.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	ctrl_ind.position = Vector2(-248, -184)
+	ctrl_ind.size = Vector2(234, 170)
+	ctrl_ind.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ctrl_ind.draw.connect(_draw_controls)
+	add_child(ctrl_ind)
+
+	minimap = Control.new()
+	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	minimap.position = Vector2(-190, 14)
+	minimap.size = Vector2(174, 174)
+	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	minimap.draw.connect(_draw_minimap)
+	add_child(minimap)
+
+	key_sheet = Control.new()
+	key_sheet.set_anchors_preset(Control.PRESET_CENTER)
+	key_sheet.position = Vector2(-254, -162)
+	key_sheet.size = Vector2(508, 324)
+	key_sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	key_sheet.draw.connect(_draw_keysheet)
+	key_sheet.visible = false
+	add_child(key_sheet)
+
+
+func cycle_declutter() -> void:
+	declutter_mode = (declutter_mode + 1) % 3
+
+
+func cycle_hud_color() -> void:
+	hud_color_idx = (hud_color_idx + 1) % HUD_COLORS.size()
+
+
+func _hud_col() -> Color:
+	return HUD_COLORS[hud_color_idx]
+
+
+func refresh(dt := 0.016) -> void:
+	if fm == null or world == null:
+		return
+	_pulse_t += dt
+
+	if not _init_ias:
+		_prev_ias = fm.out_ias_kt
+		_ias_accel = 0.0
+		_init_ias = true
+	elif dt > 0.001:
+		var inst_a := clampf((fm.out_ias_kt - _prev_ias) / dt, -40.0, 40.0)
+		_ias_accel = lerpf(_ias_accel, inst_a, clampf(dt * 3.5, 0.0, 1.0))
+		_prev_ias = fm.out_ias_kt
+
+	# Combiner kutusunu ekran boyutuna dinamik hizala
+	var vp := glass_layer.size
+	var comb_w := clampf(vp.x * 0.34, 300.0, 470.0)
+	var comb_h := clampf(vp.y * 0.56, 260.0, 440.0)
+	pitch_box.position = Vector2(vp.x * 0.5 - comb_w * 0.5, vp.y * 0.5 - comb_h * 0.5)
+	pitch_box.size = Vector2(comb_w, comb_h)
+
+	# Üst durum mesajı
+	if fm.crashed:
+		var reason := fm.crash_reason if fm.crash_reason != "" else "KAZA"
+		msg_lbl.text = "%s  ·  [R] PİST  ·  [T] HAVADA  ·  [ESC] DURAKLAT" % reason
+		msg_lbl.add_theme_color_override("font_color", C_RED)
+	elif fm.out_stall:
+		var side_txt := " · SOL KANAT" if fm.out_stall_asym < -0.4 else (" · SAĞ KANAT" if fm.out_stall_asym > 0.4 else "")
+		msg_lbl.text = "STALL — BURNU İNDİR / GAZ VER" + side_txt
+		msg_lbl.add_theme_color_override("font_color", C_RED)
+	elif world.gates_passed == world.gates.size() and world.gates.size() > 0:
+		msg_lbl.text = "PARKUR TAMAMLANDI · [R] TEKRAR"
+		msg_lbl.add_theme_color_override("font_color", _hud_col())
+	elif recorder != null and recorder.status_timer > 0.0:
+		msg_lbl.text = recorder.last_status
+		msg_lbl.add_theme_color_override("font_color", _hud_col() if not recorder.last_status.begins_with("KAYIT HATASI") else C_RED)
+	else:
+		msg_lbl.text = ""
+
+	# Spin yönü ve pedal kurtarma uyarısı (JSBSim r_rad = -w_body.y)
+	var r_rad := -fm.w_body.y
+	if not fm.crashed and not fm.out_on_ground and absf(r_rad) > 0.72 and fm.out_ias_kt < 190.0:
+		var blink_on := sin(_pulse_t * 10.0) > -0.25
+		if r_rad < 0.0:
+			spin_lbl.text = "◄◄ SOL SPİN — [E] SAĞ PEDAL + [W] BURUN" if blink_on else "SOL SPİN — [E] SAĞ PEDAL"
+		else:
+			spin_lbl.text = "SAĞ SPİN — [Q] SOL PEDAL + [W] BURUN ►►" if blink_on else "SAĞ SPİN — [Q] SOL PEDAL"
+		spin_lbl.visible = declutter_mode < 2
+	else:
+		spin_lbl.visible = false
+
+	# Alt ikaz şeridi
+	var warns: Array[String] = []
+	if bool(fm.spec["retractable_gear"]) and fm.gear_pos > 0.04 and fm.gear_pos < 0.96:
+		warns.append(("TAKIM AÇILIYOR %d%%" if fm.gear_cmd else "TAKIM TOPLANIYOR %d%%") % int(fm.gear_pos * 100.0))
+	if fm.out_gear_speed_warn:
+		warns.append("TAKIM HIZ LİMİTİ")
+	if fm.out_flap_speed_warn:
+		warns.append("FLAP HIZ LİMİTİ")
+	if fm.speedbrake or fm.airbrake:
+		warns.append("SPEEDBRAKE")
+	if str(fm.spec["engine"]) == "prop" and fm.out_temp_c > 112.0:
+		warns.append("SICAK %.0f°C" % fm.out_temp_c)
+	if fm.out_ias_kt > float(fm.spec["vne_kt"]) * 0.95:
+		warns.append("VNE AŞIRI HIZ")
+	if absf(fm.out_g) > float(fm.spec["g_pos_max"]) * 0.9:
+		warns.append("YÜKSEK G")
+	warn_lbl.text = "   ·   ".join(warns)
+
+	# G-LOC / Redout
+	if fm.out_gloc > 0.01:
+		gloc_rect.color = Color(0.0, 0.0, 0.0, clampf(fm.out_gloc * 0.92, 0.0, 0.94))
+	elif fm.out_gloc < -0.01:
+		gloc_rect.color = Color(0.58, 0.04, 0.04, clampf(-fm.out_gloc * 0.72, 0.0, 0.75))
+	else:
+		gloc_rect.color = Color(0, 0, 0, 0)
+
+	var hud_on := declutter_mode < 2
+	var is_full := declutter_mode == 0
+	pitch_box.visible = hud_on
+	glass_layer.visible = hud_on
+	meta_bar.visible = hud_on
+	warn_lbl.visible = hud_on
+	warn_lbl.position = Vector2(-300, -76 if touch_active else -48)
+	minimap.visible = is_full
+	ctrl_ind.visible = is_full and show_controls and not touch_active
+	key_sheet.visible = show_keys
+
+	var is_rec := recorder != null and recorder.recording
+	rec_badge.visible = is_rec
+	if is_rec:
+		rec_badge.queue_redraw()
+	_fps_t += dt
+	if _fps_t >= 0.5:
+		_fps_t = 0.0
+		_fps_shown = int(Engine.get_frames_per_second())
+	if hud_on:
+		pitch_box.queue_redraw()
+		glass_layer.queue_redraw()
+		var meta_sig := "%s|%d|%s|%d|%d|%d|%d" % [plane_name, int(fm.mode), cam_name, world.gates_passed, declutter_mode, hud_color_idx, _fps_shown]
+		if meta_sig != _last_meta_sig:
+			_last_meta_sig = meta_sig
+			meta_bar.queue_redraw()
+	if is_full:
+		minimap.queue_redraw()
+		if show_controls:
+			ctrl_ind.queue_redraw()
+	if show_keys != _last_keys_vis:
+		_last_keys_vis = show_keys
+		if show_keys:
+			key_sheet.queue_redraw()
+
+
+# --- Koyu halo/gölge yardımcıları (parlak bulut/gökyüzünde net okunurluk) ---
+func _hline(c: Control, a: Vector2, b: Vector2, col: Color, w := 1.6) -> void:
+	c.draw_line(a, b, C_SHADOW, w + 2.0)
+	c.draw_line(a, b, col, w)
+
+
+func _hstr(c: Control, pos: Vector2, txt: String, fsz: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
+	c.draw_string(ThemeDB.fallback_font, pos + Vector2(1, 1), txt, align, width, fsz, C_SHADOW)
+	c.draw_string(ThemeDB.fallback_font, pos, txt, align, width, fsz, col)
+
+
+func _hrect_outline(c: Control, r: Rect2, col: Color, w := 1.4) -> void:
+	c.draw_rect(r, C_SHADOW, false, w + 2.0)
+	c.draw_rect(r, col, false, w)
+
+
+func _harc(c: Control, ctr: Vector2, rad: float, a0: float, a1: float, segs: int, col: Color, w := 1.6) -> void:
+	c.draw_arc(ctr, rad, a0, a1, segs, C_SHADOW, w + 2.0)
+	c.draw_arc(ctr, rad, a0, a1, segs, col, w)
+
+
+func _draw_meta_bar() -> void:
+	if fm == null or world == null:
+		return
+	var hc := _hud_col()
+	var mode_s := fm.backend_name if fm.mode == JSBSimClient.Mode.SIM else "ASSIST"
+	var txt := ""
+	if touch_active:
+		txt = "%s · %s · %s · %d/%d · %d FPS" % [
+			plane_name, mode_s, cam_name, world.gates_passed, world.gates.size(), _fps_shown
+		]
+	else:
+		txt = "%s · %s · %s · %d/%d · %d FPS · [U]%s [Y]%s [K]?" % [
+			plane_name, mode_s, cam_name, world.gates_passed, world.gates.size(), _fps_shown,
+			DECLUTTER_NAMES[declutter_mode], HUD_COLOR_NAMES[hud_color_idx]
+		]
+	meta_bar.draw_rect(Rect2(Vector2.ZERO, Vector2(maxf(320.0 if touch_active else 460.0, txt.length() * 6.5 + 18.0), 24)), Color(0.02, 0.03, 0.035, 0.52))
+	meta_bar.draw_rect(Rect2(0, 0, 3, 24), hc)
+	_hstr(meta_bar, Vector2(10, 16), txt, 11, hc)
+
+
+func _draw_rec_badge() -> void:
+	if recorder == null or not recorder.recording:
+		return
+	var sz := rec_badge.size
+	rec_badge.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.10, 0.02, 0.02, 0.88))
+	rec_badge.draw_rect(Rect2(Vector2.ZERO, sz), C_RED, false, 1.2)
+	rec_badge.draw_string(ThemeDB.fallback_font, Vector2(12, 23), "R", HORIZONTAL_ALIGNMENT_LEFT, -1, 17, C_INK)
+	var blink := 0.55 + 0.45 * absf(sin(_pulse_t * 3.8))
+	rec_badge.draw_circle(Vector2(34, 17), 6.2, Color(C_RED.r, C_RED.g, C_RED.b, blink))
+	var sec := int(recorder.elapsed_s)
+	var mm := sec / 60
+	var ss := sec % 60
+	rec_badge.draw_string(ThemeDB.fallback_font, Vector2(49, 16), "%02d:%02d" % [mm, ss], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_INK)
+	rec_badge.draw_string(ThemeDB.fallback_font, Vector2(49, 29), "%d pt" % recorder.sample_count, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
+
+
+func _draw_pitch_ladder() -> void:
+	if fm == null:
+		return
+	var hc := _hud_col()
+	var sz := pitch_box.size
+	var cc := sz * 0.5
+	var px_per_deg := clampf(glass_layer.size.y * 0.0115, 6.2, 10.5)
+	var p_deg := rad_to_deg(fm.pitch_angle())
+	var rl := fm.roll_angle()
+	# Ekran +Y aşağı: +roll (sağa yatış) -> sağ kanat iner, gerçek ufuk ekranda saat yönü tersine eğilir (sağ yukarı, sol aşağı)
+	var n_down := Vector2(sin(rl), cos(rl))
+	var t_right := Vector2(cos(rl), -sin(rl))
+	var gap := 38.0
+	var bar_len := 52.0
+	var h_bar := 175.0
+
+	# 0° kalın Ufuk Çizgisi (geniş bölünmüş)
+	var h_c := cc + n_down * (p_deg * px_per_deg)
+	if h_c.distance_to(cc) < maxf(sz.x, sz.y) * 0.85:
+		_hline(pitch_box, h_c - t_right * h_bar, h_c - t_right * gap, hc, 2.0)
+		_hline(pitch_box, h_c + t_right * gap, h_c + t_right * h_bar, hc, 2.0)
+
+	# ±5° .. ±85° merdiven basamakları
+	for d in range(-85, 90, 5):
+		if d == 0:
+			continue
+		if absf(float(d) - p_deg) > 28.0:
+			continue
+		var lc := cc + n_down * ((p_deg - float(d)) * px_per_deg)
+		var is_major := (d % 10 == 0)
+		var hw := bar_len if is_major else bar_len * 0.65
+		var tip_dir := n_down if d > 0 else -n_down  # Uçlar daima ufka döner!
+		var tip_len := 8.0 if is_major else 5.0
+
+		if d > 0:
+			# Pozitif = Düz çizgi
+			_hline(pitch_box, lc - t_right * hw, lc - t_right * gap, hc, 1.5)
+			_hline(pitch_box, lc + t_right * gap, lc + t_right * hw, hc, 1.5)
+		else:
+			# Negatif = Kesikli çizgi (MIL-STD-1787)
+			var dash_n := 3 if is_major else 2
+			var span := (hw - gap) / float(dash_n)
+			for k in dash_n:
+				var s0 := gap + float(k) * span
+				var s1 := s0 + span * 0.62
+				_hline(pitch_box, lc - t_right * s1, lc - t_right * s0, hc, 1.4)
+				_hline(pitch_box, lc + t_right * s0, lc + t_right * s1, hc, 1.4)
+
+		# Ufka bakan köşe tırnakları
+		_hline(pitch_box, lc - t_right * hw, lc - t_right * hw + tip_dir * tip_len, hc, 1.5)
+		_hline(pitch_box, lc + t_right * hw, lc + t_right * hw + tip_dir * tip_len, hc, 1.5)
+
+		if is_major:
+			var lbl := "%d" % abs(d)
+			_hstr(pitch_box, lc - t_right * (hw + 22.0) + Vector2(0, 4), lbl, 10, hc)
+			_hstr(pitch_box, lc + t_right * (hw + 5.0) + Vector2(0, 4), lbl, 10, hc)
+
+
+func _draw_glass() -> void:
+	if fm == null:
+		return
+	var hc := _hud_col()
+	var sz := glass_layer.size
+	var cc := sz * 0.5
+	var px_per_deg := clampf(sz.y * 0.0115, 6.2, 10.5)
+	var tape_dx := clampf(sz.x * 0.215, 196.0, 290.0)
+	var tape_h := clampf(sz.y * 0.42, 230.0, 320.0)
+
+	# 1) Boresight / Waterline ("-w-")
+	_hline(glass_layer, cc - Vector2(18, 0), cc - Vector2(7, 0), hc, 1.8)
+	_hline(glass_layer, cc + Vector2(7, 0), cc + Vector2(18, 0), hc, 1.8)
+	_hline(glass_layer, cc - Vector2(7, 0), cc - Vector2(4, 5), hc, 1.8)
+	_hline(glass_layer, cc - Vector2(4, 5), cc, hc, 1.8)
+	_hline(glass_layer, cc, cc + Vector2(4, 5), hc, 1.8)
+	_hline(glass_layer, cc + Vector2(4, 5), cc + Vector2(7, 0), hc, 1.8)
+
+	# 2) Flight Path Marker / Velocity Vector ("Kuş") + AoA E-Bracket
+	var fpm := cc
+	var clamped_fpm := false
+	if fm.vel.length() > 8.0:
+		if cam != null and cam_mode == 0:
+			var tgt := fm.pos + fm.vel.normalized() * 300.0
+			if not cam.is_position_behind(tgt):
+				fpm = cam.unproject_position(tgt)
+			else:
+				clamped_fpm = true
+		else:
+			# Gövde ekseninde gerçek AoA/beta sapması (-Z ileri, +X sağ, +Y yukarı)
+			var vb := fm.basis.inverse() * fm.vel
+			var fwd_v := maxf(-vb.z, 2.0)
+			var aoa_off_deg := rad_to_deg(atan2(-vb.y, fwd_v))
+			var beta_off_deg := rad_to_deg(atan2(vb.x, fwd_v))
+			fpm = cc + Vector2(beta_off_deg * px_per_deg, aoa_off_deg * px_per_deg)
+
+		var lim_x := tape_dx - 34.0
+		var lim_y := tape_h * 0.48
+		if absf(fpm.x - cc.x) > lim_x or absf(fpm.y - cc.y) > lim_y:
+			clamped_fpm = true
+			fpm.x = clampf(fpm.x, cc.x - lim_x, cc.x + lim_x)
+			fpm.y = clampf(fpm.y, cc.y - lim_y, cc.y + lim_y)
+
+		var fpm_col := C_RED if fm.out_stall else hc
+		if clamped_fpm:
+			_harc(glass_layer, fpm, 7.5, 0.2, 1.4, 8, fpm_col, 1.7)
+			_harc(glass_layer, fpm, 7.5, 1.8, 3.0, 8, fpm_col, 1.7)
+			_harc(glass_layer, fpm, 7.5, 3.4, 4.6, 8, fpm_col, 1.7)
+			_harc(glass_layer, fpm, 7.5, 4.9, 6.1, 8, fpm_col, 1.7)
+		else:
+			_harc(glass_layer, fpm, 7.5, 0.0, TAU, 20, fpm_col, 1.8)
+		_hline(glass_layer, fpm - Vector2(18, 0), fpm - Vector2(7.5, 0), fpm_col, 1.8)
+		_hline(glass_layer, fpm + Vector2(7.5, 0), fpm + Vector2(18, 0), fpm_col, 1.8)
+		_hline(glass_layer, fpm - Vector2(0, 7.5), fpm - Vector2(0, 14), fpm_col, 1.8)
+
+		# AoA E-Bracket (yaklaşma / flap / takım / yüksek AoA'da FPM yanında!)
+		var show_aoa_br := (fm.gear_pos > 0.1 and bool(fm.spec["retractable_gear"])) or fm.flaps_deg > 1.0 or absf(fm.out_aoa_deg) > 6.5 or fm.out_ias_kt < float(fm.spec["cruise_kt"]) * 0.78
+		if show_aoa_br and not fm.out_on_ground:
+			var opt_aoa := float(fm.spec["stall_deg"]) * 0.62
+			var br_y := fpm.y + (opt_aoa - fm.out_aoa_deg) * px_per_deg
+			br_y = clampf(br_y, cc.y - lim_y + 18.0, cc.y + lim_y - 18.0)
+			var bx := fpm.x - 27.0
+			var bh := 14.0
+			var br_col := hc if absf(fm.out_aoa_deg - opt_aoa) < 2.2 else C_AMBER
+			_hline(glass_layer, Vector2(bx, br_y - bh), Vector2(bx, br_y + bh), br_col, 1.8)
+			_hline(glass_layer, Vector2(bx, br_y - bh), Vector2(bx + 7, br_y - bh), br_col, 1.8)
+			_hline(glass_layer, Vector2(bx, br_y), Vector2(bx + 5, br_y), br_col, 1.6)
+			_hline(glass_layer, Vector2(bx, br_y + bh), Vector2(bx + 7, br_y + bh), br_col, 1.8)
+
+	# 3) Sol Hareketli IAS KT Şeridi + Energy Caret + Stall Bandı
+	_draw_speed_tape(Vector2(cc.x - tape_dx, cc.y), tape_h, hc)
+
+	# 4) Sağ Hareketli ALT FT Şeridi + RALT + VS FPM
+	_draw_alt_tape(Vector2(cc.x + tape_dx, cc.y), tape_h, hc)
+
+	# 5) Üst Hareketli HDG Pusula Şeridi + Turn-Rate Barı
+	_draw_heading_tape(Vector2(cc.x, maxf(54.0, cc.y - tape_h * 0.5 - 38.0)), clampf(sz.x * 0.28, 250.0, 360.0), hc)
+
+	# 6) Alt Yay Yatış Açısı (Bank Scale)
+	_draw_bank_scale(cc, minf(tape_h * 0.5 + 24.0, sz.y * 0.43), hc)
+
+	# 7) Ground Proximity / Pull-Up Breakaway "X"
+	var agl_ft := maxf(fm.out_agl * M_TO_FT, 0.0)
+	if not fm.crashed and not fm.out_on_ground and fm.vel.y < -8.0 and agl_ft < 1200.0:
+		var tti := maxf(fm.out_agl, 0.0) / maxf(-fm.vel.y, 0.1)
+		if tti < 5.0 and sin(_pulse_t * 14.0) > -0.15:
+			_hline(glass_layer, cc + Vector2(-42, 46), cc + Vector2(42, 118), C_RED, 3.0)
+			_hline(glass_layer, cc + Vector2(42, 46), cc + Vector2(-42, 118), C_RED, 3.0)
+			_hstr(glass_layer, cc + Vector2(-56, 40), "PULL UP", 16, C_RED, HORIZONTAL_ALIGNMENT_CENTER, 112.0)
+
+	# 8) Sol Alt & Sağ Alt HUD Sayısal Blokları (FULL/CLEAN için sade, kutusuz)
+	_draw_hud_corners(cc, tape_dx, tape_h, hc)
+
+
+func _draw_speed_tape(center: Vector2, h: float, hc: Color) -> void:
+	var spd := maxf(fm.out_ias_kt, 0.0)
+	var half_h := h * 0.5
+	var px_per_kt := 2.4
+	var x_edge := center.x
+	var vne := float(fm.spec["vne_kt"])
+	var v_stall := float(fm.spec.get("v_stall_kt", 55.0))
+	if v_stall < 10.0:
+		v_stall = maxf(45.0, float(fm.spec["cruise_kt"]) * 0.42)
+
+	# Sağ sınır çizgisi
+	_hline(glass_layer, Vector2(x_edge, center.y - half_h), Vector2(x_edge, center.y + half_h), hc, 1.4)
+
+	# Stall (kırmızı alt) & VNE (üst) bandı
+	var stall_y := center.y + (spd - v_stall) * px_per_kt
+	if stall_y < center.y + half_h:
+		var y0 := maxf(stall_y, center.y - half_h)
+		var y1 := center.y + half_h
+		glass_layer.draw_rect(Rect2(x_edge - 6, y0, 4, y1 - y0), Color(C_RED.r, C_RED.g, C_RED.b, 0.72))
+	var vne_y := center.y + (spd - vne) * px_per_kt
+	if vne_y > center.y - half_h:
+		var y0 := center.y - half_h
+		var y1 := minf(vne_y, center.y + half_h)
+		glass_layer.draw_rect(Rect2(x_edge - 6, y0, 4, y1 - y0), Color(C_RED.r, C_RED.g, C_RED.b, 0.72))
+
+	# Kayan hız çentikleri
+	var first_kt := int(floor((spd - half_h / px_per_kt) / 10.0)) * 10
+	var last_kt := int(ceil((spd + half_h / px_per_kt) / 10.0)) * 10
+	for k in range(max(0, first_kt), last_kt + 1, 10):
+		var y := center.y + (spd - float(k)) * px_per_kt
+		if y < center.y - half_h + 2.0 or y > center.y + half_h - 2.0:
+			continue
+		if absf(y - center.y) < 16.0:
+			continue  # Sabit kutunun üstünü örtme
+		var is_maj := (k % 20 == 0)
+		_hline(glass_layer, Vector2(x_edge - (10.0 if is_maj else 6.0), y), Vector2(x_edge, y), hc, 1.3)
+		if is_maj:
+			_hstr(glass_layer, Vector2(x_edge - 52, y + 4), "%3d" % k, 11, hc, HORIZONTAL_ALIGNMENT_RIGHT, 38.0)
+
+	# 10 sn Energy Caret / Trend Oku (sağ kenarda)
+	var trend_px := clampf(-_ias_accel * 10.0 * px_per_kt, -half_h + 8.0, half_h - 8.0)
+	var ty := center.y + trend_px
+	var tr_col := hc if _ias_accel >= -0.3 else C_AMBER
+	_hline(glass_layer, Vector2(x_edge + 2, center.y), Vector2(x_edge + 2, ty), tr_col, 2.0)
+	_hline(glass_layer, Vector2(x_edge + 2, ty), Vector2(x_edge + 8, ty + (4.0 if trend_px >= 0.0 else -4.0)), tr_col, 1.8)
+
+	# Sabit merkez IAS kutusu
+	var bx := Rect2(x_edge - 56, center.y - 14, 52, 28)
+	glass_layer.draw_rect(bx, C_PANEL)
+	_hrect_outline(glass_layer, bx, hc, 1.6)
+	_hstr(glass_layer, Vector2(bx.position.x + 2, bx.position.y + 20), "%3d" % int(round(spd)), 16, hc, HORIZONTAL_ALIGNMENT_CENTER, bx.size.x - 4)
+	_hstr(glass_layer, Vector2(x_edge - 46, center.y - half_h - 6), "IAS KT", 10, hc)
+
+
+func _draw_alt_tape(center: Vector2, h: float, hc: Color) -> void:
+	var alt_ft := fm.pos.y * M_TO_FT
+	var half_h := h * 0.5
+	var px_per_ft := 0.145  # ~14.5 px / 100 ft
+	var x_edge := center.x
+
+	# Sol sınır çizgisi
+	_hline(glass_layer, Vector2(x_edge, center.y - half_h), Vector2(x_edge, center.y + half_h), hc, 1.4)
+
+	# Kayan irtifa çentikleri (100 ft / 500 ft)
+	var min_ft := int(floor((alt_ft - half_h / px_per_ft) / 100.0)) * 100
+	var max_ft := int(ceil((alt_ft + half_h / px_per_ft) / 100.0)) * 100
+	for ft_v in range(min_ft, max_ft + 1, 100):
+		var y := center.y + (alt_ft - float(ft_v)) * px_per_ft
+		if y < center.y - half_h + 2.0 or y > center.y + half_h - 2.0:
+			continue
+		if absf(y - center.y) < 16.0:
+			continue
+		var is_maj := (ft_v % 500 == 0)
+		_hline(glass_layer, Vector2(x_edge, y), Vector2(x_edge + (10.0 if is_maj else 6.0), y), hc, 1.3)
+		if is_maj:
+			_hstr(glass_layer, Vector2(x_edge + 14, y + 4), "%d" % ft_v, 11, hc)
+
+	# Sabit merkez ALT FT kutusu
+	var bx := Rect2(x_edge + 4, center.y - 14, 68, 28)
+	glass_layer.draw_rect(bx, C_PANEL)
+	_hrect_outline(glass_layer, bx, hc, 1.6)
+	_hstr(glass_layer, Vector2(bx.position.x + 2, bx.position.y + 20), "%d" % int(round(alt_ft)), 16, hc, HORIZONTAL_ALIGNMENT_CENTER, bx.size.x - 4)
+	_hstr(glass_layer, Vector2(x_edge + 6, center.y - half_h - 6), "ALT FT", 10, hc)
+
+	# Radar Altimeter (RALT / AGL FT) — 300 ft altında kehribar!
+	var agl_ft := maxf(fm.out_agl * M_TO_FT, 0.0)
+	var ralt_col := C_AMBER if (agl_ft < 300.0 and not fm.out_on_ground) else hc
+	var rx := Rect2(x_edge + 4, center.y + half_h + 6, 68, 20)
+	glass_layer.draw_rect(rx, C_PANEL)
+	_hrect_outline(glass_layer, rx, ralt_col, 1.2)
+	_hstr(glass_layer, Vector2(rx.position.x + 4, rx.position.y + 14), "R %d" % int(round(agl_ft)), 11, ralt_col, HORIZONTAL_ALIGNMENT_CENTER, rx.size.x - 8)
+
+	# VS (Dikey Hız) FPM göstergesi (sol kenarda küçük dikey ok + değer)
+	var vs_fpm := fm.vel.y * MPS_TO_FPM
+	var vs_px := clampf(-vs_fpm / 4000.0 * (half_h - 14.0), -(half_h - 14.0), half_h - 14.0)
+	var vs_col := hc if vs_fpm >= -800.0 else (C_AMBER if vs_fpm >= -2000.0 else C_RED)
+	_hline(glass_layer, Vector2(x_edge - 4, center.y), Vector2(x_edge - 4, center.y + vs_px), vs_col, 2.2)
+	var vs_round := int(round(vs_fpm / 10.0) * 10.0)
+	_hstr(glass_layer, Vector2(x_edge - 62, center.y + vs_px + 4), "%+d" % vs_round, 10, vs_col, HORIZONTAL_ALIGNMENT_RIGHT, 52.0)
+
+
+func _draw_heading_tape(center: Vector2, width: float, hc: Color) -> void:
+	var hdg := fm.heading_deg()
+	var half_w := width * 0.5
+	var px_per_deg := width / 64.0  # ±32° görünür
+
+	# Yatay taban çizgisi
+	_hline(glass_layer, Vector2(center.x - half_w, center.y), Vector2(center.x + half_w, center.y), hc, 1.3)
+	var start_d := int(floor((hdg - 32.0) / 5.0)) * 5
+	var end_d := int(ceil((hdg + 32.0) / 5.0)) * 5
+	for d in range(start_d, end_d + 1, 5):
+		var diff := float(d) - hdg
+		var x := center.x + diff * px_per_deg
+		if x < center.x - half_w + 2.0 or x > center.x + half_w - 2.0:
+			continue
+		if absf(x - center.x) < 24.0:
+			continue
+		var is_maj := (d % 10 == 0)
+		_hline(glass_layer, Vector2(x, center.y), Vector2(x, center.y - (8.0 if is_maj else 4.5)), hc, 1.2)
+		if is_maj:
+			var norm_d := ((d % 360) + 360) % 360
+			var lbl := "N" if norm_d == 0 else ("E" if norm_d == 90 else ("S" if norm_d == 180 else ("W" if norm_d == 270 else "%02d" % (norm_d / 10))))
+			_hstr(glass_layer, Vector2(x - 14, center.y - 11), lbl, 10, hc, HORIZONTAL_ALIGNMENT_CENTER, 28.0)
+
+	# Sabit merkez HDG kutusu + alt üçgen
+	var bx := Rect2(center.x - 24, center.y - 26, 48, 22)
+	glass_layer.draw_rect(bx, C_PANEL)
+	_hrect_outline(glass_layer, bx, hc, 1.5)
+	_hstr(glass_layer, Vector2(bx.position.x + 2, bx.position.y + 16), "%03d" % (int(round(hdg)) % 360), 13, hc, HORIZONTAL_ALIGNMENT_CENTER, bx.size.x - 4)
+	_hline(glass_layer, Vector2(center.x - 5, center.y + 5), Vector2(center.x, center.y + 1), hc, 1.5)
+	_hline(glass_layer, Vector2(center.x + 5, center.y + 5), Vector2(center.x, center.y + 1), hc, 1.5)
+
+	# Canlı Turn-Rate Barı (spin yönünü anında gösterir!)
+	var r_rad := -fm.w_body.y
+	var tr_half := 64.0
+	var tr_y := center.y + 12.0
+	_hline(glass_layer, Vector2(center.x - tr_half, tr_y), Vector2(center.x + tr_half, tr_y), Color(hc.r, hc.g, hc.b, 0.35), 1.0)
+	_hline(glass_layer, Vector2(center.x, tr_y - 3), Vector2(center.x, tr_y + 3), hc, 1.4)
+	var tr_px := clampf(r_rad / 1.5 * tr_half, -tr_half, tr_half)
+	var tr_col := C_RED if absf(r_rad) > 0.72 else (C_AMBER if absf(r_rad) > 0.35 else hc)
+	if absf(tr_px) > 1.5:
+		_hline(glass_layer, Vector2(center.x, tr_y), Vector2(center.x + tr_px, tr_y), tr_col, 3.0)
+
+
+func _draw_bank_scale(cc: Vector2, rad: float, hc: Color) -> void:
+	# Alt yarım yay (-60° .. +60° yatış)
+	var a_min := PI * 0.5 - deg_to_rad(60.0)
+	var a_max := PI * 0.5 + deg_to_rad(60.0)
+	_harc(glass_layer, cc, rad, a_min, a_max, 24, Color(hc.r, hc.g, hc.b, 0.75), 1.3)
+	for td in [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]:
+		var a := PI * 0.5 - deg_to_rad(float(td))
+		var ln := 9.0 if td % 30 == 0 else 5.0
+		_hline(glass_layer, cc + Vector2(cos(a), sin(a)) * rad, cc + Vector2(cos(a), sin(a)) * (rad + ln), hc, 1.3)
+	# Yatış ibresi
+	var rl_deg := clampf(rad_to_deg(fm.roll_angle()), -60.0, 60.0)
+	var pa := PI * 0.5 - deg_to_rad(rl_deg)
+	var tip := cc + Vector2(cos(pa), sin(pa)) * (rad - 2.0)
+	var tg := Vector2(-sin(pa), cos(pa))
+	var out := Vector2(cos(pa), sin(pa))
+	_hline(glass_layer, tip, tip - out * 9.0 - tg * 5.0, hc, 1.8)
+	_hline(glass_layer, tip, tip - out * 9.0 + tg * 5.0, hc, 1.8)
+
+
+func _draw_hud_corners(cc: Vector2, tape_dx: float, tape_h: float, hc: Color) -> void:
+	var is_jet := str(fm.spec["engine"]) == "jet"
+	# Sol alt blok: G, PK G, MACH, AOA, THR, RPM/N1
+	var lx := cc.x - tape_dx - 54.0
+	var ly := cc.y + tape_h * 0.5 + 22.0
+	var g_col := C_RED if absf(fm.out_g) > 5.0 else hc
+	_hstr(glass_layer, Vector2(lx, ly), "G  %+.1f  (PK %.1f)" % [fm.out_g, fm.out_g_peak], 11, g_col)
+	_hstr(glass_layer, Vector2(lx, ly + 15), "M  %.2f   AOA %+.1f°" % [fm.out_mach, fm.out_aoa_deg], 11, hc)
+	_hstr(glass_layer, Vector2(lx, ly + 30), "THR %3d%%  %s %s" % [
+		int(round(fm.throttle * 100.0)),
+		"N1" if is_jet else "RPM",
+		("%d%%" % int(round(fm.out_rpm))) if is_jet else ("%d" % int(round(fm.out_rpm)))
+	], 11, hc)
+
+	# Sağ alt blok: TAKIM, FLAP, SB, FUEL, WIND
+	var rx := cc.x + tape_dx + 6.0
+	var gear_s := "FIX" if not bool(fm.spec["retractable_gear"]) else ("UP" if fm.gear_pos < 0.05 else ("DN" if fm.gear_pos > 0.95 else "%d%%" % int(fm.gear_pos * 100.0)))
+	var g_st_col := hc if (not bool(fm.spec["retractable_gear"]) or fm.gear_pos > 0.95) else (C_MUTED if fm.gear_pos < 0.05 else C_AMBER)
+	_hstr(glass_layer, Vector2(rx, ly), "GEAR %s   FLP %.0f°" % [gear_s, fm.flaps_deg], 11, g_st_col)
+	_hstr(glass_layer, Vector2(rx, ly + 15), "FUEL %d%%   SB %d%%" % [int(round(fm.out_fuel_pct * 100.0)), int(round(fm.out_sb_pos * 100.0))], 11, hc)
+	_hstr(glass_layer, Vector2(rx, ly + 30), "TRM %+02d/%+02d/%+02d" % [int(fm.trim_elev * 100.0), int(fm.trim_ail * 100.0), int(fm.trim_rud * 100.0)], 10, C_MUTED)
+
+
+func _draw_controls() -> void:
+	if fm == null:
+		return
+	var hc := _hud_col()
+	var sz := ctrl_ind.size
+	ctrl_ind.draw_rect(Rect2(Vector2.ZERO, sz), C_PANEL)
+	ctrl_ind.draw_rect(Rect2(Vector2.ZERO, sz), C_BORDER, false, 1.0)
+	ctrl_ind.draw_rect(Rect2(0, 0, sz.x, 2), hc)
+	ctrl_ind.draw_string(ThemeDB.fallback_font, Vector2(10, 14), "STICK & SURFACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
+
+	var bx := 32.0
+	var by := 22.0
+	var bw := 84.0
+	var bh := 84.0
+	var cx := bx + bw * 0.5
+	var cy := by + bh * 0.5
+	ctrl_ind.draw_rect(Rect2(bx, by, bw, bh), Color(0, 0, 0, 0.36))
+	ctrl_ind.draw_rect(Rect2(bx, by, bw, bh), C_BORDER, false, 1.0)
+	ctrl_ind.draw_line(Vector2(cx, by), Vector2(cx, by + bh), Color(1, 1, 1, 0.14), 1.0)
+	ctrl_ind.draw_line(Vector2(bx, cy), Vector2(bx + bw, cy), Color(1, 1, 1, 0.14), 1.0)
+	ctrl_ind.draw_circle(Vector2(cx + clampf(fm.trim_ail, -1.0, 1.0) * (bw * 0.44), cy + clampf(fm.trim_elev, -1.0, 1.0) * (bh * 0.44)), 2.8, C_AMBER)
+	ctrl_ind.draw_circle(Vector2(cx + clampf(fm.in_roll, -1.0, 1.0) * (bw * 0.45), cy + clampf(fm.in_pitch, -1.0, 1.0) * (bh * 0.45)), 4.2, C_RED)
+
+	# Gaz & RPM bar
+	ctrl_ind.draw_rect(Rect2(10, by, 7, bh), Color(1, 1, 1, 0.14))
+	ctrl_ind.draw_rect(Rect2(10, by + bh * (1.0 - fm.throttle), 7, bh * fm.throttle), hc)
+	ctrl_ind.draw_rect(Rect2(21, by, 5, bh), Color(1, 1, 1, 0.14))
+	ctrl_ind.draw_rect(Rect2(21, by + bh * (1.0 - fm.prop_lever), 5, bh * fm.prop_lever), C_INK)
+
+	# Rudder + Trim
+	var ry := 116.0
+	ctrl_ind.draw_rect(Rect2(bx, ry, bw, 6), Color(1, 1, 1, 0.16))
+	var rtx := cx + clampf(fm.trim_rud, -1.0, 1.0) * (bw * 0.45)
+	ctrl_ind.draw_line(Vector2(rtx, ry - 2), Vector2(rtx, ry + 8), C_AMBER, 2.0)
+	ctrl_ind.draw_circle(Vector2(cx + clampf(fm.in_yaw, -1.0, 1.0) * (bw * 0.45), ry + 3), 3.4, C_RED)
+
+	# L/R Fren
+	var bl := maxf(fm.brake_l, 1.0 if fm.airbrake else 0.0)
+	var br := maxf(fm.brake_r, 1.0 if fm.airbrake else 0.0)
+	ctrl_ind.draw_rect(Rect2(bx, 130, 38, 5), Color(1, 1, 1, 0.12))
+	ctrl_ind.draw_rect(Rect2(bx, 130, 38 * bl, 5), C_RED)
+	ctrl_ind.draw_rect(Rect2(bx + 46, 130, 38, 5), Color(1, 1, 1, 0.12))
+	ctrl_ind.draw_rect(Rect2(bx + 46, 130, 38 * br, 5), C_RED)
+
+	# Mini uçak kontrol yüzeyi şeması
+	var sx := 176.0
+	var sy := 72.0
+	ctrl_ind.draw_line(Vector2(sx, sy - 42), Vector2(sx, sy + 40), C_MUTED, 3.0)
+	ctrl_ind.draw_line(Vector2(sx - 42, sy - 8), Vector2(sx + 42, sy - 8), C_MUTED, 3.5)
+	ctrl_ind.draw_line(Vector2(sx - 18, sy + 30), Vector2(sx + 18, sy + 30), C_MUTED, 2.6)
+	var al_d := clampf(fm.out_ail_l_rad * 16.0, -7.0, 7.0)
+	var ar_d := clampf(fm.out_ail_r_rad * 16.0, -7.0, 7.0)
+	ctrl_ind.draw_line(Vector2(sx - 40, sy - 4), Vector2(sx - 20, sy - 4 + al_d * 0.5), hc if absf(al_d) > 0.6 else C_INK, 3.0)
+	ctrl_ind.draw_line(Vector2(sx + 20, sy - 4 + ar_d * 0.5), Vector2(sx + 40, sy - 4), hc if absf(ar_d) > 0.6 else C_INK, 3.0)
+	var fl_c := C_AMBER if fm.flaps_deg > 1.0 else C_MUTED
+	var fl_off := clampf(fm.flaps_deg / 50.0, 0.0, 1.0) * 6.0
+	ctrl_ind.draw_rect(Rect2(sx - 19, sy - 5, 14, 3 + fl_off), fl_c)
+	ctrl_ind.draw_rect(Rect2(sx + 5, sy - 5, 14, 3 + fl_off), fl_c)
+	var el_off := clampf(fm.out_elev_rad * 16.0, -6.0, 6.0)
+	ctrl_ind.draw_line(Vector2(sx - 16, sy + 34 + el_off * 0.6), Vector2(sx + 16, sy + 34 + el_off * 0.6), hc if absf(el_off) > 0.5 else C_INK, 3.0)
+	var rd_off := clampf(-fm.out_rud_rad * 18.0, -8.0, 8.0)
+	ctrl_ind.draw_line(Vector2(sx, sy + 30), Vector2(sx + rd_off, sy + 44), hc if absf(rd_off) > 0.6 else C_INK, 3.0)
+	if fm.out_sb_pos > 0.05:
+		var sbo := 6.0 + fm.out_sb_pos * 10.0
+		ctrl_ind.draw_line(Vector2(sx - 5, sy + 8), Vector2(sx - sbo, sy + 14), C_RED, 3.0)
+		ctrl_ind.draw_line(Vector2(sx + 5, sy + 8), Vector2(sx + sbo, sy + 14), C_RED, 3.0)
+
+	var surf_txt := "A%+.0f°  E%+.0f°  R%+.0f°  F%.0f°  SB%d%%" % [
+		rad_to_deg(fm.out_ail_l_rad),
+		rad_to_deg(fm.out_elev_rad),
+		rad_to_deg(fm.out_rud_rad),
+		fm.flaps_deg,
+		int(fm.out_sb_pos * 100.0),
+	]
+	ctrl_ind.draw_string(ThemeDB.fallback_font, Vector2(12, 158), surf_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_MUTED)
+
+
+func _draw_keysheet() -> void:
+	var hc := _hud_col()
+	var sz := key_sheet.size
+	key_sheet.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.025, 0.032, 0.042, 0.94))
+	key_sheet.draw_rect(Rect2(Vector2.ZERO, sz), hc, false, 1.2)
+	key_sheet.draw_string(ThemeDB.fallback_font, Vector2(20, 28), "UÇUŞ KONTROL REHBERİ  ([K] KAPAT)", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, hc)
+	var rows := [
+		["W / S  veya  ↑ / ↓", "Pitch (W burun aşağı · S çek / I ters)"],
+		["A / D  veya  ← / →", "Roll (sola / sağa yatış)"],
+		["Q / E", "Rudder (sol / sağ pedal)"],
+		["SHIFT / CTRL", "Gaz Artır / Azalt (PageUp / PageDown da olur)"],
+		["G", "İniş Takımı Aç / Kapat (1.0 sn)"],
+		["F / V", "Flap İndir (+1) / Topla (-1)"],
+		["B", "Hava Freni (Speedbrake) Aç / Kapat"],
+		["SPACE  ·  Z / X", "Teker Freni  ·  Sol / Sağ Diferansiyel Fren"],
+		["[ / ]", "Pervane RPM Governor Kolu"],
+		["ALT + WASD / QE", "3-Eksen Trim · ALT+T Sıfır · ALT+6 P-51 Kalkış"],
+		["U  ·  Y", "HUD Declutter (FULL/CLEAN/OFF) · Renk (G/A/C)"],
+		["0 (SIFIR)", "Kara Kutu Telemetri Kaydı Başlat / Durdur (CSV)"],
+		["F1 – F5  /  C", "Kamera (Kokpit FPV · Orbit · Flyby · Takip · Burun)"],
+		["M · H · N · R/T/L", "Fare Lövye · Sim/Assist · Hava · LTFJ / Havada / LTBY"],
+	]
+	for i in rows.size():
+		var y := 54.0 + i * 18.0
+		key_sheet.draw_string(ThemeDB.fallback_font, Vector2(20, y), rows[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_INK)
+		key_sheet.draw_string(ThemeDB.fallback_font, Vector2(188, y), rows[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_MUTED)
+
+
+func _world_to_map(wx: float, wz: float, c: Vector2, r: float) -> Vector2:
+	var rel := Vector2(wx - fm.pos.x, wz - fm.pos.z)
+	var p := rel * ((r - 12.0) / MAP_RANGE)
+	if p.length() > r - 10.0:
+		p = p.normalized() * (r - 10.0)
+	return c + p
+
+
+func _draw_minimap() -> void:
+	if fm == null or world == null:
+		return
+	var hc := _hud_col()
+	var sz := minimap.size
+	var c := sz * 0.5
+	var r := sz.x * 0.5
+	minimap.draw_circle(c, r, C_PANEL)
+	minimap.draw_arc(c, r - 1.0, 0, TAU, 44, Color(hc.r, hc.g, hc.b, 0.55), 1.4)
+	minimap.draw_arc(c, (r - 12.0) * 0.5, 0, TAU, 32, Color(hc.r, hc.g, hc.b, 0.18), 1.0)
+	minimap.draw_string(ThemeDB.fallback_font, Vector2(c.x - 4, 14), "K", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, hc)
+
+	for i in world.gates.size():
+		var g0: Vector3 = world.gates[i]["pos"]
+		var g1: Vector3 = world.gates[(i + 1) % world.gates.size()]["pos"]
+		minimap.draw_line(_world_to_map(g0.x, g0.z, c, r), _world_to_map(g1.x, g1.z, c, r), Color(1, 1, 1, 0.12), 1.0)
+	for g in world.gates:
+		var gp: Vector3 = g["pos"]
+		var col := hc if g["passed"] else C_AMBER
+		minimap.draw_circle(_world_to_map(gp.x, gp.z, c, r), 3.0, col)
+	for lm in world.landmarks:
+		var pv: Vector2 = lm["pos"]
+		var mp := _world_to_map(pv.x, pv.y, c, r)
+		minimap.draw_rect(Rect2(mp - Vector2(3.5, 3.5), Vector2(7, 7)), lm["col"])
+		minimap.draw_string(ThemeDB.fallback_font, mp + Vector2(6, 3), str(lm["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, lm["col"])
+	var fwd := -fm.basis.z
+	var f2 := Vector2(fwd.x, fwd.z)
+	if f2.length_squared() < 1e-4:
+		f2 = Vector2(0, -1)
+	else:
+		f2 = f2.normalized()
+	var rt := Vector2(-f2.y, f2.x)
+	var tri := PackedVector2Array([c + f2 * 9.0, c - f2 * 6.0 - rt * 5.0, c - f2 * 6.0 + rt * 5.0])
+	minimap.draw_colored_polygon(tri, C_INK)

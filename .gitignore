@@ -1,0 +1,10 @@
+.godot/
+.venv/
+__pycache__/
+*.pyc
+logs/
+tools/Godot_*
+tools/godot.zip
+build/*.apk
+build/*.idsig
+*.import.tmp
