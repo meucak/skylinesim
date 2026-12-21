@@ -203,6 +203,12 @@ func update_cockpit(fm: JSBSimClient, dt: float) -> void:
 		cockpit_root.update_instruments(fm, dt)
 
 
+func sync_gear(gear_pos: float) -> void:
+	if gear_node != null and retractable:
+		gear_node.visible = gear_pos > 0.12
+		gear_node.position.y = _gear_base_y + (1.0 - gear_pos) * 1.15
+
+
 func animate(
 	rpm_norm: float,
 	ab_level: float,

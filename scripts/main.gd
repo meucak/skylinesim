@@ -1085,6 +1085,7 @@ func _physics_process(dt: float) -> void:
 		var sc := clampf(1.0 - maxf(fm.pos.y - hg, 0.0) / 140.0, 0.25, 1.0)
 		blob_shadow.scale = Vector3(sc, 1.0, sc)
 	else:
+		rig.sync_gear(fm.gear_pos)
 		blob_shadow.visible = false
 
 

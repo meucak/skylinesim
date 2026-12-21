@@ -1,9 +1,9 @@
 {
-  "versionCode": 4,
-  "versionName": "3.0.3",
+  "versionCode": 5,
+  "versionName": "3.0.4",
   "apkUrl": "https://drive.usercontent.google.com/download?id=1XWf51lvSDYWWwhBze-MpdDlYN8IWGKRf&export=download&confirm=t",
   "driveFolderUrl": "https://drive.google.com/drive/folders/1zcr90E3t6xZNA1iYg3tFj3kgceuucTsL",
-  "sizeMb": 34.97,
-  "notes": "SkylineSim v3.0.3: Dinamik irtifa bazlı arazi LOD (260 km ufuk + takip eden 440 km deniz), dinamik UDP port & paket temizleme, P-51D/X-15 düzeltmeleri, tam kademeli PID otopilot, Airbus B612 + G1000 FMA + FlyByWire MCP/EFB ve 16/16 JSBSim düzeltmeleri.",
-  "updatedAt": "2026-12-21T16:25:52.670358Z"
+  "sizeMb": 35.01,
+  "notes": "SkylineSim v3.0.4: Haritadan açık pist/iniş seçici (LTFJ 06L/24R, LTBY 09/27, LTBI 09/27 + 6 NM koniler), tek tık DİREKT İNİŞ (AP+A/T+LNAV+VNAV+APR), yön/6NM-fix/1000ft-MSA kilitli ILS autoland, spinsiz rollout + otomatik park freni, F-15 Vapp=165kt, Time Warp LOD optimizasyonu ve HUD/fren düzeltmeleri.",
+  "updatedAt": "2026-12-21T20:54:57.776187Z"
 }

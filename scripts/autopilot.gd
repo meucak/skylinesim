@@ -549,9 +549,9 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 			if vert_mode != VertMode.FLARE:
 				if (float(ils_data["agl_wheel"]) < 60.0 or fm.vel.y < -6.5) and fm.speedbrake:
 					cmd_sb = 0
-				elif fm.out_ias_kt > v_app_kt + 15.0 and float(ils_data["agl_wheel"]) >= 60.0 and fm.vel.y >= -5.5:
+				elif fm.out_ias_kt > v_app_kt + 25.0 and float(ils_data["agl_wheel"]) >= 60.0 and fm.vel.y >= -5.5:
 					cmd_sb = 1
-				elif fm.out_ias_kt < v_app_kt + 8.0 and fm.speedbrake:
+				elif fm.out_ias_kt < v_app_kt + 10.0 and fm.speedbrake:
 					cmd_sb = 0
 	else:
 		active_loc_dots = 0.0
@@ -728,9 +728,13 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 		var raw_thr := ff + spd_err * 0.025 + _i_spd
 		if (raw_thr > 0.05 and raw_thr < 0.92) or (raw_thr <= 0.05 and spd_err > 0.0) or (raw_thr >= 0.92 and spd_err < 0.0):
 			_i_spd = clampf(_i_spd + spd_err * dt * 0.010, -0.20, 0.25)
-		out_thr = clampf(ff + spd_err * 0.025 + _i_spd, 0.0, 0.96)
-		if vert_mode == VertMode.GS and vs_mps < -6.5 and fm.out_ias_kt < target_ias_kt + 18.0:
-			out_thr = maxf(out_thr, 0.55)
+		var want_thr := clampf(ff + spd_err * 0.025 + _i_spd, 0.0, 0.96)
+		# Yumuşak oransal çöküş desteği (eski ani 0.55 bang-bang sıçraması/jerk kalktı!)
+		if vert_mode == VertMode.GS and vs_mps < -5.5 and fm.out_ias_kt < target_ias_kt + 20.0:
+			var sink_boost := clampf((-vs_mps - 5.5) * 0.07, 0.0, 0.22)
+			want_thr = clampf(want_thr + sink_boost, 0.0, 0.90)
+		# Gerçek gaz kolu hız sınırı: tek karede 0.10 <-> 0.55 <-> 0.00 zıplamasını engeller!
+		out_thr = move_toward(fm.throttle, want_thr, dt * 0.35)
 
 	_prev_alt_err = target_alt_ft - alt_ft
 	_prev_hdg = fm.heading_deg()
