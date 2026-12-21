@@ -3,7 +3,7 @@ extends RefCounted
 ## SkylineSim Uçuş Planı (Flight Plan) ve breadcrumb iz motoru.
 ## Waypoint ekleme/silme, 4 hazır rota, otomatik waypoint geçişi, NM/km/bearing/ETE hesabı.
 
-const CAPTURE_RADIUS_M := 650.0
+const CAPTURE_RADIUS_M := 1500.0
 const TRAIL_STEP_M := 250.0
 const MAX_TRAIL_PTS := 300
 const M_TO_NM := 1.0 / 1852.0
@@ -74,6 +74,25 @@ func add_vfr_final(world: WorldBuilder, rwy: Dictionary) -> void:
 		route_name = "VFR → %s" % base_id
 
 
+func set_direct_approach(world: WorldBuilder, rwy: Dictionary) -> void:
+	if world == null:
+		return
+	clear()
+	var rwy_c := world.ll_to_xz(float(rwy["lon"]), float(rwy["lat"]))
+	var hdg_r := deg_to_rad(float(rwy["hdg"]))
+	var fwd := Vector2(sin(hdg_r), -cos(hdg_r))
+	var thr := rwy_c - fwd * float(rwy.get("thr_back_m", 1480.0))
+	var elev_m := float(rwy.get("elev_m", 93.0))
+	var base_id := str(rwy.get("id", "RWY"))
+	var apt_code := base_id.split(" ")[0]
+	var app_6nm := thr - fwd * 11112.0
+	var app_3nm := thr - fwd * 5556.0
+	add_waypoint_xz(world, app_6nm.x, app_6nm.y, "%s 6NM" % apt_code, elev_m + 580.0)
+	add_waypoint_xz(world, app_3nm.x, app_3nm.y, "%s 3NM" % apt_code, elev_m + 305.0)
+	add_waypoint_xz(world, thr.x, thr.y, base_id, elev_m + 15.0)
+	route_name = "İNİŞ → %s" % base_id
+
+
 func add_waypoint_xz(world: WorldBuilder, x: float, z: float, custom_name := "", alt_m := -1.0) -> void:
 	var ll := world.xz_to_ll(x, z) if world != null else Vector2.ZERO
 	var gh := maxf(world.height(x, z), WorldBuilder.SEA_LEVEL) if world != null else 0.0
@@ -139,7 +158,7 @@ func sample_trail(aircraft_pos: Vector3) -> void:
 			trail.remove_at(0)
 
 
-func update_progress(aircraft_pos: Vector3) -> bool:
+func update_progress(aircraft_pos: Vector3, ground_speed_mps := 0.0, heading_deg := -1.0) -> bool:
 	sample_trail(aircraft_pos)
 	if waypoints.is_empty() or active_idx >= waypoints.size():
 		return false
@@ -148,7 +167,29 @@ func update_progress(aircraft_pos: Vector3) -> bool:
 		return false
 	var p2 := Vector2(aircraft_pos.x, aircraft_pos.z)
 	var w2: Vector2 = wp["pos"]
-	if p2.distance_to(w2) <= CAPTURE_RADIUS_M:
+	var d_m := p2.distance_to(w2)
+	var cap_r := maxf(CAPTURE_RADIUS_M, ground_speed_mps * 14.0)
+	var advance := (d_m <= cap_r)
+	if not advance and active_idx + 1 < waypoints.size():
+		# 1) Bacak boyunca abeam (hizadan geçip uzaklaşma) kontrolü
+		if active_idx > 0:
+			var from_wp: Vector2 = waypoints[active_idx - 1]["pos"]
+			var leg := w2 - from_wp
+			if leg.length() > 50.0:
+				var leg_dir := leg.normalized()
+				if (p2 - w2).dot(leg_dir) > 0.0 and d_m < maxf(cap_r * 2.5, 6000.0):
+					advance = true
+		# 2) Minimum dönüş dairesi içinde kalan (ulaşılamaz) WP otomatik atlama (ör. X-15 @ 500 kt!)
+		if not advance and heading_deg >= 0.0 and ground_speed_mps > 30.0:
+			var r_turn := (ground_speed_mps * ground_speed_mps) / (9.81 * tan(deg_to_rad(30.0)))
+			var hr := deg_to_rad(heading_deg)
+			var fwd := Vector2(sin(hr), -cos(hr))
+			var rt := Vector2(-fwd.y, fwd.x)
+			var c_r := p2 + rt * r_turn
+			var c_l := p2 - rt * r_turn
+			if (w2.distance_to(c_r) < r_turn * 0.96 or w2.distance_to(c_l) < r_turn * 0.96) and d_m < r_turn * 1.8:
+				advance = true
+	if advance:
 		wp["passed"] = true
 		if active_idx + 1 < waypoints.size():
 			active_idx += 1

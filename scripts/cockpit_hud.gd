@@ -248,13 +248,17 @@ func refresh(dt := 0.016) -> void:
 
 	# Alt ikaz şeridi
 	var warns: Array[String] = []
+	if fm.parking_brake and fm.out_on_ground and not fm.crashed:
+		warns.append("PARK FRENİ")
 	if bool(fm.spec["retractable_gear"]) and fm.gear_pos > 0.04 and fm.gear_pos < 0.96:
 		warns.append(("TAKIM AÇILIYOR %d%%" if fm.gear_cmd else "TAKIM TOPLANIYOR %d%%") % int(fm.gear_pos * 100.0))
 	if fm.out_gear_speed_warn:
 		warns.append("TAKIM HIZ LİMİTİ")
 	if fm.out_flap_speed_warn:
 		warns.append("FLAP HIZ LİMİTİ")
-	if fm.speedbrake or fm.airbrake:
+	if fm.airbrake and fm.out_on_ground and not fm.crashed:
+		warns.append("FREN")
+	elif fm.speedbrake or fm.airbrake:
 		warns.append("SPEEDBRAKE")
 	if str(fm.spec["engine"]) == "prop" and fm.out_temp_c > 112.0:
 		warns.append("SICAK %.0f°C" % fm.out_temp_c)
@@ -372,6 +376,15 @@ func _draw_rec_badge() -> void:
 	rec_badge.draw_string(f, Vector2(49, 29), "%d pt" % recorder.sample_count, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
 
 
+func _hud_horizon_roll() -> float:
+	if cam != null:
+		var b := cam.global_transform.basis
+		if b.x.y * b.x.y + b.y.y * b.y.y > 1e-6:
+			return atan2(-b.x.y, b.y.y)
+		return 0.0
+	return fm.roll_angle()
+
+
 func _draw_pitch_ladder() -> void:
 	if fm == null:
 		return
@@ -380,7 +393,7 @@ func _draw_pitch_ladder() -> void:
 	var cc := sz * 0.5
 	var px_per_deg := clampf(glass_layer.size.y * 0.0115, 6.2, 10.5)
 	var p_deg := rad_to_deg(fm.pitch_angle())
-	var rl := fm.roll_angle()
+	var rl := _hud_horizon_roll()
 	# Ekran +Y aşağı: +roll (sağa yatış) -> sağ kanat iner, gerçek ufuk ekranda saat yönü tersine eğilir (sağ yukarı, sol aşağı)
 	var n_down := Vector2(sin(rl), cos(rl))
 	var t_right := Vector2(cos(rl), -sin(rl))
@@ -802,9 +815,13 @@ func _draw_bank_scale(cc: Vector2, rad: float, hc: Color) -> void:
 
 func _draw_hud_corners(cc: Vector2, tape_dx: float, tape_h: float, hc: Color) -> void:
 	var is_jet := str(fm.spec["engine"]) == "jet"
-	# Sol alt blok: G, PK G, MACH, AOA, THR, RPM/N1
+	var tape_bot := cc.y + tape_h * 0.5
+	var base_ly := tape_bot + 46.0
+	var show_spd_bug := ap != null and (ap.at_on or ap.vert_mode == Autopilot.VertMode.FLCH)
+	var show_tas_mach := (fm.pos.y * M_TO_FT) > 15000.0 or fm.out_tas_kt > maxf(fm.out_ias_kt, 1.0) * 1.35
+	# Sol alt blok: G, PK G, MACH, AOA, THR, RPM/N1 (SPD/TAS/M etiketlerinin altında)
 	var lx := cc.x - tape_dx - 54.0
-	var ly := cc.y + tape_h * 0.5 + 22.0
+	var ly := base_ly + (16.0 if (show_spd_bug and show_tas_mach) else 0.0)
 	var g_col := C_RED if absf(fm.out_g) > 5.0 else hc
 	_hstr(glass_layer, Vector2(lx, ly), "G  %+.1f  (PK %.1f)" % [fm.out_g, fm.out_g_peak], 11, g_col)
 	_hstr(glass_layer, Vector2(lx, ly + 15), "M  %.2f   AOA %+.1f°" % [fm.out_mach, fm.out_aoa_deg], 11, hc)
@@ -814,13 +831,24 @@ func _draw_hud_corners(cc: Vector2, tape_dx: float, tape_h: float, hc: Color) ->
 		("%d%%" % int(round(fm.out_rpm))) if is_jet else ("%d" % int(round(fm.out_rpm)))
 	], 11, hc)
 
-	# Sağ alt blok: TAKIM, FLAP, SB, FUEL, WIND
-	var rx := cc.x + tape_dx + 6.0
+	# Sağ alt blok: TAKIM, FLAP, SB, FUEL, TRM (RALT kutusunun altında ve STICK panelinden temiz)
 	var gear_s := "FIX" if not bool(fm.spec["retractable_gear"]) else ("UP" if fm.gear_pos < 0.05 else ("DN" if fm.gear_pos > 0.95 else "%d%%" % int(fm.gear_pos * 100.0)))
 	var g_st_col := hc if (not bool(fm.spec["retractable_gear"]) or fm.gear_pos > 0.95) else (C_MUTED if fm.gear_pos < 0.05 else C_AMBER)
-	_hstr(glass_layer, Vector2(rx, ly), "GEAR %s   FLP %.0f°" % [gear_s, fm.flaps_deg], 11, g_st_col)
-	_hstr(glass_layer, Vector2(rx, ly + 15), "FUEL %d%%   SB %d%%" % [int(round(fm.out_fuel_pct * 100.0)), int(round(fm.out_sb_pos * 100.0))], 11, hc)
-	_hstr(glass_layer, Vector2(rx, ly + 30), "TRM %+02d/%+02d/%+02d" % [int(fm.trim_elev * 100.0), int(fm.trim_ail * 100.0), int(fm.trim_rud * 100.0)], 10, C_MUTED)
+	var gear_txt := "GEAR %s  FLP %.0f°" % [gear_s, fm.flaps_deg]
+	var fuel_txt := "FUEL %d%%  SB %d%%" % [int(round(fm.out_fuel_pct * 100.0)), int(round(fm.out_sb_pos * 100.0))]
+	var trm_txt := "TRM %+02d/%+02d/%+02d" % [int(fm.trim_elev * 100.0), int(fm.trim_ail * 100.0), int(fm.trim_rud * 100.0)]
+	var rx := cc.x + tape_dx + 4.0
+	if ctrl_ind.visible and _font != null:
+		var max_w := maxf(
+			_font.get_string_size(gear_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x,
+			_font.get_string_size(fuel_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		)
+		var ctrl_left := glass_layer.size.x - 246.0
+		if rx + max_w > ctrl_left - 8.0:
+			rx = maxf(cc.x + 8.0, ctrl_left - max_w - 8.0)
+	_hstr(glass_layer, Vector2(rx, base_ly), gear_txt, 11, g_st_col)
+	_hstr(glass_layer, Vector2(rx, base_ly + 15), fuel_txt, 11, hc)
+	_hstr(glass_layer, Vector2(rx, base_ly + 30), trm_txt, 10, C_MUTED)
 
 
 func _draw_controls() -> void:

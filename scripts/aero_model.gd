@@ -156,6 +156,8 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 	out_stall = false
 	out_stall_asym = 0.0
 	out_on_ground = false
+	out_agl = 0.0
+	out_speed = start_speed
 	out_impact = 0.0
 	out_g = 1.0
 	out_g_peak = 1.0
@@ -610,11 +612,12 @@ func _compute_forces(st_pos: Vector3, st_vel: Vector3, st_basis: Basis, st_w: Ve
 					brk = maxf(brake_r, 1.0 if airbrake else 0.0)
 				elif airbrake:
 					brk = 0.65
-				var roll_mu := lerpf(0.015, 0.58, brk)
+				var max_mu := 0.55 if is_td else 0.85
+				var roll_mu := lerpf(0.015, max_mu, brk)
 				var vt := Vector3(vp.x, 0.0, vp.z)
 				var vl := vt.length()
-				if vl > 0.02:
-					fg += -vt / vl * minf(vl * mass * 3.0, roll_mu * fn)
+				if vl > 1e-4:
+					fg += -vt / vl * minf(vl * mass * 12.0, roll_mu * fn)
 				# Pacejka-ilhamlı yanal lastik tutuşu (yüksek kayma açısında kayar -> gerçek ground loop!)
 				var rw_raw := Vector3(st_basis.x.x, 0.0, st_basis.x.z)
 				var right_w := rw_raw.normalized() if rw_raw.length_squared() > 1e-4 else Vector3.RIGHT

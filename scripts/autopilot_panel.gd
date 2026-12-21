@@ -31,6 +31,8 @@ var _btn_fd: Button
 var _btn_disc: Button
 var _btn_toggle: Button
 var _btn_warp: Button
+var _btn_autoland: Button
+var _world: WorldBuilder
 
 
 func _ready() -> void:
@@ -40,10 +42,11 @@ func _ready() -> void:
 	_build_mcp()
 
 
-func setup(autopilot: Autopilot, client: JSBSimClient, flight_plan: FlightPlan) -> void:
+func setup(autopilot: Autopilot, client: JSBSimClient, flight_plan: FlightPlan, world: WorldBuilder = null) -> void:
 	ap = autopilot
 	fm = client
 	plan = flight_plan
+	_world = world
 
 
 func toggle_panel() -> void:
@@ -101,6 +104,12 @@ func _build_mcp() -> void:
 	_btn_warp = AvionicsTheme.make_button("1x", AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER, AvionicsTheme.C_CYAN, Vector2(46, 22), 10, true)
 	_btn_warp.pressed.connect(func(): time_warp_clicked.emit())
 	tab_hb.add_child(_btn_warp)
+	_btn_autoland = AvionicsTheme.make_button("AUTOLAND", AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER, AvionicsTheme.C_AMBER, Vector2(88, 22), 10, true)
+	_btn_autoland.pressed.connect(func():
+		if ap != null and fm != null:
+			ap.toggle_autoland(fm, _world, plan)
+			_refresh())
+	tab_hb.add_child(_btn_autoland)
 
 	_mcp_wrap = PanelContainer.new()
 	_mcp_wrap.visible = panel_open
@@ -296,7 +305,8 @@ func _refresh() -> void:
 	_lbl_hdg.text = "%03d°" % (int(round(ap.target_hdg_deg)) % 360)
 	_lbl_alt.text = "%05d" % int(round(ap.target_alt_ft))
 	_lbl_vs.text = "%+04d" % int(round(ap.target_vs_fpm))
-	_btn_ils.text = ap.get_ils_name()
+	_btn_ils.text = ap.get_ils_name() if ap.ils_user_selected else "PİST SEÇ"
+	_btn_ils.add_theme_color_override("font_color", AvionicsTheme.C_ACTIVE if ap.ils_user_selected else AvionicsTheme.C_AMBER)
 
 	_paint_btn(_btn_at, ap.at_on)
 	_paint_btn(_btn_hdg, ap.lat_mode == Autopilot.LatMode.HDG)
@@ -306,6 +316,11 @@ func _refresh() -> void:
 	_paint_btn(_btn_vnav, ap.vert_mode == Autopilot.VertMode.VNAV, false, AvionicsTheme.C_MAGENTA)
 	_paint_btn(_btn_vs, ap.vert_mode == Autopilot.VertMode.VS)
 	_paint_btn(_btn_apr, ap.lat_mode == Autopilot.LatMode.LOC and ap.vert_mode in [Autopilot.VertMode.GS, Autopilot.VertMode.FLARE, Autopilot.VertMode.ROLLOUT], ap.apr_armed)
+	if _btn_autoland != null:
+		var al_active := ap.engaged and (ap.vert_mode in [Autopilot.VertMode.GS, Autopilot.VertMode.FLARE, Autopilot.VertMode.ROLLOUT] or ap.lat_mode == Autopilot.LatMode.LOC)
+		var al_armed := ap.engaged and ap.apr_armed and not al_active
+		_paint_btn(_btn_autoland, al_active, al_armed)
+		_btn_autoland.text = "RLOUT" if ap.vert_mode == Autopilot.VertMode.ROLLOUT else ("FLARE" if ap.vert_mode == Autopilot.VertMode.FLARE else ("AUTOLAND ✓" if (al_active or al_armed) else "AUTOLAND"))
 	_paint_btn(_btn_ap, ap.engaged)
 	_paint_btn(_btn_fd, ap.fd_on)
 

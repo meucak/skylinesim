@@ -35,6 +35,8 @@ const SPAWNS: Array[Dictionary] = [
 	{"label": "LTBY 09 · PİST",   "type": "rwy", "lon": 30.5194, "lat": 39.8099, "hdg": 90.0,  "back_m": 1250.0, "alt": LTBY_H},
 	{"label": "LTBY 09 · FINAL",  "type": "air", "lon": 30.5194, "lat": 39.8099, "hdg": 90.0,  "back_m": 3600.0, "agl": 240.0, "base_alt": LTBY_H},
 	{"label": "LTBI 09 · PİST",   "type": "rwy", "lon": 30.5821, "lat": 39.7841, "hdg": 90.0,  "back_m": 1250.0, "alt": LTBI_H},
+	{"label": "LTBI 09 · HAVADA", "type": "air", "lon": 30.5821, "lat": 39.7841, "hdg": 90.0,  "back_m": 3600.0, "agl": 240.0, "base_alt": LTBI_H},
+	{"label": "ESKİŞEHİR · HAVADA", "type": "air", "lon": 30.5250, "lat": 39.7767, "hdg": 90.0, "back_m": 0.0, "agl": 600.0, "base_alt": LTBY_H},
 ]
 
 var _cos0 := 1.0
@@ -58,10 +60,12 @@ var env_node: WorldEnvironment
 var sun: DirectionalLight3D
 var _sea_mat: Material
 var _sea_mesh: MeshInstance3D
+var _sea_mat_fast: StandardMaterial3D
 var _base_lod_high: MeshInstance3D
 var _base_lod_low: MeshInstance3D
 var _patch_meshes: Array[MeshInstance3D] = []
 var _is_high_alt_lod := false
+var _warp_lod := 1
 var _dem_normal_tex: Texture2D
 var _patch_normal_tex: Texture2D
 var _cloud_mm: MultiMeshInstance3D
@@ -395,13 +399,60 @@ func _build_normal_maps() -> void:
 		_patch_normal_tex = ImageTexture.create_from_image(pimg)
 
 
+func set_warp_lod(warp_n: int) -> void:
+	_warp_lod = maxi(warp_n, 1)
+	if _warp_lod >= 8:
+		if _sea_mesh != null and _sea_mat_fast != null:
+			_sea_mesh.material_override = _sea_mat_fast
+		if _cloud_mm != null:
+			_cloud_mm.visible = false
+		for b in boats:
+			if b != null:
+				b.visible = false
+		for g in gates:
+			var n: Node3D = g.get("node")
+			if n != null:
+				n.visible = false
+	elif _warp_lod >= 2:
+		if _sea_mesh != null and _sea_mat != null:
+			_sea_mesh.material_override = _sea_mat
+		if _cloud_mm != null:
+			_cloud_mm.visible = true
+		for b in boats:
+			if b != null:
+				b.visible = false
+		for g in gates:
+			var n: Node3D = g.get("node")
+			if n != null:
+				n.visible = true
+	else:
+		if _sea_mesh != null and _sea_mat != null:
+			_sea_mesh.material_override = _sea_mat
+		if _cloud_mm != null:
+			_cloud_mm.visible = true
+		for b in boats:
+			if b != null:
+				b.visible = true
+		for g in gates:
+			var n: Node3D = g.get("node")
+			if n != null:
+				n.visible = true
+
+
 func update_altitude_lod(cam_pos: Vector3, weather_idx: int) -> void:
 	# Dinamik irtifa tabanlı çözünürlük (LOD):
 	# - Alçakta (<= 2600 m): yüksek çözünürlüklü arazi + yüksek çözünürlüklü havalimanı uydu yamaları
 	# - Yüksekte (> 3200 m): düşük poligonlu hafif arazi (tüm 236 km harita kesintisiz görünür!)
 	# - Çok yüksekte (> 5500 m): mikro yama dokuları gizlenir (GPU tasarrufu)
+	# - Time Warp (>= 2x): zorla hafif arazi & uydu yamaları kapalı!
 	var alt_m := maxf(cam_pos.y, 0.0)
-	if not _is_high_alt_lod and alt_m > 3200.0:
+	if _warp_lod >= 2:
+		_is_high_alt_lod = true
+		if _base_lod_high != null:
+			_base_lod_high.visible = false
+		if _base_lod_low != null:
+			_base_lod_low.visible = true
+	elif not _is_high_alt_lod and alt_m > 3200.0:
 		_is_high_alt_lod = true
 		if _base_lod_high != null:
 			_base_lod_high.visible = false
@@ -414,7 +465,7 @@ func update_altitude_lod(cam_pos: Vector3, weather_idx: int) -> void:
 		if _base_lod_low != null:
 			_base_lod_low.visible = false
 
-	var show_patches := (alt_m <= 5500.0)
+	var show_patches := (alt_m <= 5500.0) and (_warp_lod < 2)
 	for pm in _patch_meshes:
 		if pm.visible != show_patches:
 			pm.visible = show_patches
@@ -558,6 +609,9 @@ void fragment() {
 
 func _build_sea() -> void:
 	_sea_mat = _make_sea_material(_quality_tier)
+	_sea_mat_fast = StandardMaterial3D.new()
+	_sea_mat_fast.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_sea_mat_fast.albedo_color = Color(0.06, 0.16, 0.28)
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(440000.0, 440000.0)
 	_sea_mesh = MeshInstance3D.new()

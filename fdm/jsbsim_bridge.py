@@ -110,6 +110,7 @@ class JSBSimBridge:
         self.flap_pos_ov = 0.0
         self.flap_max_deg = 30.0
         self.flap_transit_s = 1.8
+        self._base_gear_fric: list[tuple[float, float, float]] = []
 
     def _safe_set(self, prop: str, val: float) -> None:
         assert self.fdm is not None
@@ -451,6 +452,9 @@ class JSBSimBridge:
             self._safe_set("ic/psi-true-deg", heading_deg)
             self._safe_set("position/terrain-elevation-asl-ft", terrain_h_m / FT_TO_M)
             self._safe_set("gear/gear-cmd-norm", 1.0)
+            self._safe_set("fcs/left-brake-cmd-norm", 1.0)
+            self._safe_set("fcs/right-brake-cmd-norm", 1.0)
+            self._safe_set("fcs/center-brake-cmd-norm", 1.0)
             self._safe_set("ic/vc-kts", 0.0)
             self._safe_set("ic/h-agl-ft", 6.0)
             self.fdm.run_ic()
@@ -553,6 +557,14 @@ class JSBSimBridge:
                 break
         if fuel_now > self.fuel_cap_lbs:
             self.fuel_cap_lbs = fuel_now
+        # Save stock per-unit gear friction coeffs for crisp Space wheel braking + clean restore
+        self._base_gear_fric = []
+        for gi in range(4):
+            self._base_gear_fric.append((
+                self._safe_get(f"gear/unit[{gi}]/rolling_friction_coeff", 0.02),
+                self._safe_get(f"gear/unit[{gi}]/dynamic_friction_coeff", 0.50),
+                self._safe_get(f"gear/unit[{gi}]/static_friction_coeff", 0.80),
+            ))
         return self.pack_state()
 
     def step(self, data: bytes) -> bytes:
@@ -599,10 +611,25 @@ class JSBSimBridge:
             elif self.gear_pos_ov > tgt_gear:
                 self.gear_pos_ov = max(tgt_gear, self.gear_pos_ov - step_g)
             self._force_gear_pos(self.gear_pos_ov)
-        self._safe_set("fcs/left-brake-cmd-norm", max(0.0, min(1.0, brake_l)))
-        self._safe_set("fcs/right-brake-cmd-norm", max(0.0, min(1.0, brake_r)))
-        self._safe_set("fcs/center-brake-cmd-norm", max(0.0, min(1.0, min(brake_l, brake_r))))
+        bl_c = max(0.0, min(1.0, brake_l))
+        br_c = max(0.0, min(1.0, brake_r))
+        both_brk = min(bl_c, br_c)
+        self._safe_set("fcs/left-brake-cmd-norm", bl_c)
+        self._safe_set("fcs/right-brake-cmd-norm", br_c)
+        self._safe_set("fcs/center-brake-cmd-norm", both_brk)
         self._safe_set("fcs/speedbrake-cmd-norm", max(0.0, min(1.0, speedbrake)))
+        # Strong anti-skid braking on ALL gear units (fixes X-15 NONE brake_group & weak 0.50 XML tires!)
+        if self._base_gear_fric and self.model != "p51d":
+            rf_tgt, df_tgt, sf_tgt = (0.55, 0.80, 0.90) if self.model == "c172p" else (0.95, 1.15, 1.20)
+            for gi, (rf0, df0, sf0) in enumerate(self._base_gear_fric):
+                if both_brk > 0.05:
+                    self._safe_set(f"gear/unit[{gi}]/rolling_friction_coeff", max(rf0, rf0 + (rf_tgt - rf0) * both_brk))
+                    self._safe_set(f"gear/unit[{gi}]/dynamic_friction_coeff", max(df0, df0 + (df_tgt - df0) * both_brk))
+                    self._safe_set(f"gear/unit[{gi}]/static_friction_coeff", max(sf0, sf0 + (sf_tgt - sf0) * both_brk))
+                else:
+                    self._safe_set(f"gear/unit[{gi}]/rolling_friction_coeff", rf0)
+                    self._safe_set(f"gear/unit[{gi}]/dynamic_friction_coeff", df0)
+                    self._safe_set(f"gear/unit[{gi}]/static_friction_coeff", sf0)
 
         self._safe_set("atmosphere/wind-north-fps", wind_n_mps * MPS_TO_FPS)
         self._safe_set("atmosphere/wind-east-fps", wind_e_mps * MPS_TO_FPS)
@@ -610,7 +637,7 @@ class JSBSimBridge:
         self._safe_set("position/terrain-elevation-asl-ft", terrain_h_m / FT_TO_M)
         self._safe_set("systems/crash-detect/crashed", 0.0)
 
-        n_ticks = max(1, min(4, int(round(dt / SIM_DT)))) if dt > 0.0 else 1
+        n_ticks = max(1, min(8, int(round(dt / SIM_DT)))) if dt > 0.0 else 1
         if not self.crashed:
             for _ in range(n_ticks):
                 if self.infinite_fuel and self._tank_init_lbs:

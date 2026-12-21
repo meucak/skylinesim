@@ -35,6 +35,7 @@ var gear_jammed := false
 var flap_idx := 0
 var flaps_deg := 0.0
 var airbrake := false
+var parking_brake := false
 var boost := false
 var wind := Vector3.ZERO
 var crashed := false
@@ -253,11 +254,14 @@ func _drain_udp() -> void:
 
 
 func _wait_stat(timeout_ms: int) -> PackedByteArray:
-	var t0 := Time.get_ticks_msec()
-	while Time.get_ticks_msec() - t0 < timeout_ms:
+	var t0_us := Time.get_ticks_usec()
+	var lim_us := timeout_ms * 1000
+	while Time.get_ticks_usec() - t0_us < lim_us:
 		if _udp.get_available_packet_count() > 0:
 			return _udp.get_packet()
-		OS.delay_usec(120)
+		# İlk 800 us uyutmadan bekle -> UDP gecikmesinde Linux scheduler overhead'i yok!
+		if Time.get_ticks_usec() - t0_us > 800:
+			OS.delay_usec(40)
 	return PackedByteArray()
 
 
@@ -274,6 +278,7 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 	gear_pos = 1.0 if start_gear_down else 0.0
 	gear_jammed = false
 	airbrake = false
+	parking_brake = (start_mode == 0)
 	speedbrake = false
 	boost = false
 	out_gloc = 0.0
@@ -418,6 +423,11 @@ func step(dt: float) -> void:
 	if not _started or not _loaded:
 		return
 	if _flight_use_pfm:
+		if throttle > 0.12 or (not out_on_ground and out_agl > 2.5):
+			parking_brake = false
+		elif out_on_ground and not crashed and throttle < 0.04 and out_speed < 1.2 and (brake_l > 0.05 or brake_r > 0.05 or airbrake or parking_brake):
+			parking_brake = true
+		var pk_pfm := 1.0 if parking_brake else 0.0
 		_aero.terrain_height = terrain_height
 		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
 		_aero.g_damage_enabled = g_damage_enabled
@@ -436,8 +446,8 @@ func step(dt: float) -> void:
 		_aero.in_pitch = in_pitch
 		_aero.in_roll = in_roll
 		_aero.in_yaw = in_yaw
-		_aero.brake_l = maxf(brake_l, 1.0 if airbrake else 0.0)
-		_aero.brake_r = maxf(brake_r, 1.0 if airbrake else 0.0)
+		_aero.brake_l = maxf(maxf(brake_l, 1.0 if airbrake else 0.0), pk_pfm)
+		_aero.brake_r = maxf(maxf(brake_r, 1.0 if airbrake else 0.0), pk_pfm)
 		_aero.step(dt)
 		_sync_from_aero()
 		return
@@ -458,6 +468,14 @@ func step(dt: float) -> void:
 	if boost and throttle > 0.85:
 		thr_eff = clampf(throttle + 0.08, 0.0, 1.0)
 
+	if throttle > 0.12 or (not out_on_ground and out_agl > 2.5):
+		parking_brake = false
+	elif out_on_ground and not crashed and throttle < 0.04 and out_speed < 1.2 and (brake_l > 0.05 or brake_r > 0.05 or airbrake or parking_brake):
+		parking_brake = true
+	var pk := 1.0 if parking_brake else 0.0
+	var bl_eff := maxf(maxf(brake_l, 1.0 if airbrake else 0.0), pk)
+	var br_eff := maxf(maxf(brake_r, 1.0 if airbrake else 0.0), pk)
+
 	var buf := StreamPeerBuffer.new()
 	buf.big_endian = false
 	buf.put_data("STEP".to_ascii_buffer())
@@ -471,8 +489,8 @@ func step(dt: float) -> void:
 	buf.put_float(trim_rud)
 	buf.put_float(flap_norm)
 	buf.put_float(1.0 if gear_cmd else 0.0)
-	buf.put_float(maxf(brake_l, 1.0 if airbrake else 0.0))
-	buf.put_float(maxf(brake_r, 1.0 if airbrake else 0.0))
+	buf.put_float(bl_eff)
+	buf.put_float(br_eff)
 	buf.put_float(1.0 if (speedbrake or airbrake) else 0.0)
 	# Godot wind (-Z north, +X east) -> JSBSim NED (wind_n, wind_e, wind_d)
 	buf.put_float(-wind.z)

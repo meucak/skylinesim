@@ -46,6 +46,8 @@ var _btn_rule_dmg: Button
 var _btn_rule_blk: Button
 var _btn_rule_fuel: Button
 var _time_warp_idx := 0
+var _warp_frame_id := -1
+var _hud_warp_t := 0.0
 var _is_mobile := false
 var _touch_override := false
 var _trim_takeoff_on := false
@@ -122,10 +124,17 @@ func _ready() -> void:
 	add_child(hud)
 
 	add_child(ap_panel)
-	ap_panel.setup(ap, fm, flight_plan)
+	ap_panel.setup(ap, fm, flight_plan, world)
 	ap_panel.time_warp_clicked.connect(func(): _cycle_time_warp(1))
 	ap_panel.visible = false
 	ap.disconnected.connect(func(_r: String): audio.play_chime())
+	ap.autoland_needs_runway.connect(func():
+		audio.play_click()
+		if hud != null and hud.has_method("show_msg"):
+			hud.show_msg("İNİŞ PİSTİ SEÇİLMEDİ — HARİTADAN SEÇİN", 3.5)
+		if state == State.FLY and flight_map != null:
+			_open_map()
+			flight_map.open_for_runway_selection("Önce haritadan veya İNİŞ menüsünden ineceğiniz pisti seçin."))
 
 	add_child(touch)
 	touch.set_active(false)
@@ -155,7 +164,7 @@ func _ready() -> void:
 
 	add_child(updater)
 	add_child(flight_map)
-	flight_map.setup(world, fm, flight_plan)
+	flight_map.setup(world, fm, flight_plan, ap)
 	flight_map.closed.connect(_on_map_closed)
 	settings_layer = settings.build_settings_modal(_apply_settings, _on_settings_closed)
 	add_child(settings_layer)
@@ -749,6 +758,13 @@ func _spawn_flight(mode_start: int) -> void:
 		flight_plan.load_preset(world, "ist_esk")
 	else:
 		flight_plan.reset_progress()
+	if bool(info["airborne"]) and flight_plan.waypoints.size() >= 2:
+		var w0: Vector2 = flight_plan.waypoints[0]["pos"]
+		var p2 := Vector2(p.x, p.z)
+		var f2 := Vector2(sin(-yaw_r), -cos(-yaw_r))
+		if p2.distance_to(w0) < 8000.0 or (w0 - p2).dot(f2) < 0.0:
+			flight_plan.waypoints[0]["passed"] = true
+			flight_plan.active_idx = 1
 	ap.disengage("SILENT")
 	ap.sync_targets_from_aircraft(fm)
 	_time_warp_idx = 0
@@ -991,8 +1007,20 @@ func _physics_process(dt: float) -> void:
 	if _invert_pitch:
 		final_p = -final_p
 	var warp_n := TIME_WARPS[_time_warp_idx]
-	for _ws in warp_n:
-		var ap_out := ap.step(fm, world, flight_plan, dt, final_p, float(inp["roll"]))
+	if warp_n > 1:
+		var fid := Engine.get_frames_drawn()
+		if fid == _warp_frame_id:
+			return  # Catch-up sarmalını kes: kare başına tek warp patlaması!
+		_warp_frame_id = fid
+	var batch_n := 4 if warp_n >= 10 else (2 if warp_n >= 8 else 1)
+	var rem := warp_n
+	var steps_done := 0
+	while rem > 0:
+		var cur_n := mini(rem, batch_n)
+		var sub_dt := dt * float(cur_n)
+		rem -= cur_n
+		steps_done += cur_n
+		var ap_out := ap.step(fm, world, flight_plan, sub_dt, final_p, float(inp["roll"]))
 		if bool(ap_out.get("override", false)):
 			fm.in_pitch = clampf(float(ap_out["pitch"]), -1.0, 1.0)
 			fm.in_roll = clampf(float(ap_out["roll"]), -1.0, 1.0)
@@ -1005,8 +1033,12 @@ func _physics_process(dt: float) -> void:
 			else:
 				fm.brake_l = clampf(float(inp["brake_l"]), 0.0, 1.0)
 				fm.brake_r = clampf(float(inp["brake_r"]), 0.0, 1.0)
-			if bool(ap_out.get("speedbrake", false)):
-				fm.speedbrake = true
+			if ap_out.has("speedbrake"):
+				fm.speedbrake = bool(ap_out["speedbrake"])
+			if bool(ap_out.get("gear_down", false)) and bool(fm.spec["retractable_gear"]):
+				fm.gear_cmd = true
+			if ap_out.has("flap_idx"):
+				fm.flap_idx = int(ap_out["flap_idx"])
 		else:
 			fm.in_pitch = clampf(final_p, -1.0, 1.0)
 			fm.in_roll = clampf(float(inp["roll"]), -1.0, 1.0)
@@ -1016,24 +1048,22 @@ func _physics_process(dt: float) -> void:
 		fm.airbrake = Input.is_key_pressed(KEY_SPACE) or (_touch_enabled() and touch.brake_hold)
 		fm.boost = (fm.throttle > 0.94)
 
-		fm.step(dt)
-		if flight_plan.update_progress(fm.pos):
+		fm.step(sub_dt)
+		if flight_plan.update_progress(fm.pos, fm.out_speed, fm.heading_deg()):
 			audio.play_chime()
 		if not fm.crashed:
-			_flight_time_s += dt
+			_flight_time_s += sub_dt
 			_max_g_flight = maxf(_max_g_flight, absf(fm.out_g))
 			_crash_timer = -1.0
 		elif _crash_timer < 0.0 and not (crash_layer != null and crash_layer.visible):
 			_crash_timer = 0.55
-		# Time Warp güvenlik freni: kaza, stall, yüksek G veya alçak irtifa inişinde 1x'e dön!
-		if _time_warp_idx > 0:
-			var low_air := (not fm.out_on_ground and fm.out_agl < 45.0 and ap.vert_mode != Autopilot.VertMode.FLARE and ap.vert_mode != Autopilot.VertMode.ROLLOUT)
-			if fm.crashed or fm.out_stall or absf(fm.out_g) > 3.5 or low_air:
-				_time_warp_idx = 0
-				if ap_panel != null:
-					ap_panel.set_time_warp_display(1)
-				break
-	recorder.record_step(fm, dt)
+		# Time Warp güvenlik freni: sadece gerçek kaza/stall durumunda 1x'e dön!
+		if _time_warp_idx > 0 and (fm.crashed or fm.out_stall):
+			_time_warp_idx = 0
+			if ap_panel != null:
+				ap_panel.set_time_warp_display(1)
+			break
+	recorder.record_step(fm, dt * float(maxi(steps_done, 1)))
 	if fm.out_on_ground and not _prev_on_ground and fm.out_impact > 0.8:
 		_td_shake = clampf(fm.out_impact * 0.08, 0.05, 0.45)
 		audio.trigger_touchdown(fm.out_impact)
@@ -1041,14 +1071,18 @@ func _physics_process(dt: float) -> void:
 	_td_shake = maxf(_td_shake - dt * 1.4, 0.0)
 
 	rig.global_transform = Transform3D(fm.basis, fm.pos)
-	rig.animate(
-		fm.out_rpm_norm, fm.out_ab_level, fm.gear_pos, dt,
-		fm.out_ail_l_rad, fm.out_ail_r_rad, fm.out_elev_rad, fm.out_rud_rad, fm.flaps_deg, fm.out_sb_pos
-	)
-	var hg := maxf(world.height(fm.pos.x, fm.pos.z), WorldBuilder.SEA_LEVEL)
-	blob_shadow.global_position = Vector3(fm.pos.x, hg + 0.16, fm.pos.z)
-	var sc := clampf(1.0 - maxf(fm.pos.y - hg, 0.0) / 140.0, 0.25, 1.0)
-	blob_shadow.scale = Vector3(sc, 1.0, sc)
+	if warp_n < 8:
+		rig.animate(
+			fm.out_rpm_norm, fm.out_ab_level, fm.gear_pos, dt,
+			fm.out_ail_l_rad, fm.out_ail_r_rad, fm.out_elev_rad, fm.out_rud_rad, fm.flaps_deg, fm.out_sb_pos
+		)
+		var hg := maxf(world.height(fm.pos.x, fm.pos.z), WorldBuilder.SEA_LEVEL)
+		blob_shadow.visible = true
+		blob_shadow.global_position = Vector3(fm.pos.x, hg + 0.16, fm.pos.z)
+		var sc := clampf(1.0 - maxf(fm.pos.y - hg, 0.0) / 140.0, 0.25, 1.0)
+		blob_shadow.scale = Vector3(sc, 1.0, sc)
+	else:
+		blob_shadow.visible = false
 
 
 func _process(dt: float) -> void:
@@ -1064,7 +1098,10 @@ func _process(dt: float) -> void:
 		cam.look_at(Vector3(0.0, 1.45, 0.0), Vector3.UP)
 		return
 
-	world.update_props(dt, fm.wind, fm.pos)
+	var warp_cur := TIME_WARPS[_time_warp_idx]
+	world.set_warp_lod(warp_cur)
+	if warp_cur < 8:
+		world.update_props(dt, fm.wind, fm.pos)
 	if _crash_timer > 0.0:
 		_crash_timer -= dt
 		if _crash_timer <= 0.0 and fm.crashed and state == State.FLY:
@@ -1089,8 +1126,11 @@ func _process(dt: float) -> void:
 	hud.cam_name = CAM_NAMES[_cam_mode]
 	hud.touch_active = _touch_enabled()
 	hud.mcp_open = ap_panel.panel_open
-	hud.refresh(dt)
-	ap_panel.refresh_live()
+	_hud_warp_t += dt
+	if warp_cur < 8 or _hud_warp_t >= 0.066:
+		hud.refresh(_hud_warp_t)
+		_hud_warp_t = 0.0
+		ap_panel.refresh_live()
 	if _touch_enabled():
 		touch.gear_down = fm.gear_cmd
 		touch.gear_retractable = bool(fm.spec["retractable_gear"])
