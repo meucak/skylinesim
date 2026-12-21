@@ -7,9 +7,11 @@ extends Node
 
 enum Mode { SIM, ASSIST }
 
-const PORT := 45151
 const HOST := "127.0.0.1"
 const SIM_DT := 1.0 / 120.0
+const BASE_PORT := 45151
+
+var _port := BASE_PORT
 
 var spec: Dictionary = AircraftData.FLEET[1]
 var mode := Mode.SIM
@@ -122,6 +124,16 @@ func _find_jsbsim_paths() -> Dictionary:
 	return {}
 
 
+func _pick_free_port() -> int:
+	var probe := PacketPeerUDP.new()
+	if probe.bind(0, HOST) == OK:
+		var p := probe.get_local_port()
+		probe.close()
+		if p > 1024:
+			return p
+	return BASE_PORT + (OS.get_process_id() % 9000)
+
+
 func ensure_started() -> bool:
 	if _started:
 		return true
@@ -133,16 +145,17 @@ func ensure_started() -> bool:
 		return _enable_native_pfm()
 	var py_bin: String = paths["py"]
 	var bridge_script: String = paths["bridge"]
+	_port = _pick_free_port()
 
 	_bridge_pid = OS.create_process(py_bin, [
 		bridge_script,
-		"--port", str(PORT),
+		"--port", str(_port),
 		"--parent-pid", str(OS.get_process_id()),
 	], false)
 	if _bridge_pid <= 0:
 		return _enable_native_pfm()
 
-	var err := _udp.connect_to_host(HOST, PORT)
+	var err := _udp.connect_to_host(HOST, _port)
 	if err != OK:
 		return _enable_native_pfm()
 
@@ -448,6 +461,7 @@ func step(dt: float) -> void:
 	buf.put_float(-wind.y)
 	buf.put_float(float(th))
 	buf.put_float(dt)
+	_drain_udp()
 	_udp.put_packet(buf.data_array)
 
 	var pkt := _wait_stat(40)

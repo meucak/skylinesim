@@ -1,8 +1,13 @@
-# SkylineSim v3.0.2 — 6-DOF Flight Simulator (Linux Desktop & Android Mobile)
+# SkylineSim v3.0.3 — 6-DOF Flight Simulator (Linux Desktop & Android Mobile)
 
 Godot 4.4.1 (**GL Compatibility / OpenGL 3.3 / GLES3**) üzerinde çift motorlu gerçekçi uçuş simülatörü:
 - **Masaüstü (Linux):** NASA/FlightGear onaylı C++ **JSBSim 1.3.3** (120 Hz lockstep UDP köprüsü, ~0.28 ms/adım) — Python venv yoksa otomatik olarak dahili PFM motoruna geçer.
 - **Mobil (Android APK):** Dahili saf GDScript **240 Hz 13-Elemanlı PFM** (`AeroModel`).
+
+## v3.0.3 Yenilikleri
+- **Dinamik İrtifa Bazlı Arazi LOD & Kesintisiz Ufuk:** `cam.far` artık irtifaya göre dinamik ölçeklenir (alçakta 28–65 km, yüksekte **260 km**'ye kadar — ön taraftaki arazi asla kesilmez), yüksek irtifada (>3200 m) düşük poligonlu araziye geçilir ve mikro yamalar (>5500 m) gizlenir, alçakta yüksek çözünürlüğe döner; deniz düzlemi `440×440 km` ve kamerayı takip eder.
+- **Dinamik UDP Portu & Sıfır Paket Çakışması:** `JSBSimClient` her oturum için boş localhost portu seçer ve `STEP` öncesi bayat paketleri temizler (çoklu pencere/test çakışması ve `A↔B` ışınlanma tamamen bitti).
+- **P-51D Trim & X-15 Yakıt Düzeltmesi:** `_live_trim_p51d` daha hassas yatış trimi ile düz uçuşta kaymayı azaltır; `X-15` yakıt yüzdesi gerçek tank doluluğundan (`100%→0%`) hesaplanır.
 
 ## v3.0.2 Yenilikleri
 - **Tam Kademeli PID Otopilot (`Autopilot`):** `AP`, `FD`, `A/T`, `ROL`, `HDG`, `LNAV` (XTE + dönüş önlemesi), `PIT`, `ALT` + `ALTS` yumuşak yakalama, `VS`, `FLCH`, `VNAV`, `APR/ILS` (`LTFJ 06L`, `LTBY 09`, `LTBI 09`), anti-windup, bumpless transfer, stall/Vne zarf koruması ve pilot override disconnect.
@@ -48,6 +53,6 @@ Gerçek havacılık sesleri FlightGear açık kaynak uçak depolarından (GPLv2+
 
 ## Build & Yayın (Android APK + Linux Release)
 ```bash
-./tools/publish_drive.sh 3 3.0.2 "Sürüm notları..."
+./tools/publish_drive.sh 4 3.0.3 "Sürüm notları..."
 godot4 --headless --path . --export-release "Linux" build/linux/skylinesim.x86_64
 ```

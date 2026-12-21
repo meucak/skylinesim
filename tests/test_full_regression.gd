@@ -124,11 +124,18 @@ func _run() -> void:
 	var alt_blk := main_src.substr(alt_blk_i, 800) if alt_blk_i != -1 else ""
 	ok("No KEY_A trim/AP conflict in main.gd", alt_blk.count("KEY_A") == 1, "count=%d" % alt_blk.count("KEY_A"))
 
-	# 7) Check 3D terrain triangle clearance on LTFJ/LTBY/LTBI at tier 0 & 1
+	# 7) Check 3D terrain triangle clearance + dynamic altitude LOD on LTFJ/LTBY/LTBI at tier 0 & 1
 	for tier in [0, 1]:
 		var w := WorldBuilder.new()
 		root.add_child(w)
 		w.build(tier)
+		# Verify dynamic altitude LOD switches low<->high & sea follows camera & patches hide at high alt
+		w.update_altitude_lod(Vector3(0, 400, 0), 0)
+		var lo_ok_low_alt: bool = w._base_lod_high.visible and (not w._base_lod_low.visible) and (w._patch_meshes.is_empty() or w._patch_meshes[0].visible)
+		w.update_altitude_lod(Vector3(48000, 9500, -32000), 0)
+		var lo_ok_hi_alt: bool = (not w._base_lod_high.visible) and w._base_lod_low.visible and (w._patch_meshes.is_empty() or not w._patch_meshes[0].visible) and w._sea_mesh.position.distance_to(Vector3(48000, -0.15, -32000)) < 4000.0
+		w.update_altitude_lod(Vector3(0, 400, 0), 0)
+		ok("Dynamic altitude LOD & sea follow tier=%d" % tier, lo_ok_low_alt and lo_ok_hi_alt, "hi_low=%s hi_hi=%s" % [str(lo_ok_low_alt), str(lo_ok_hi_alt)])
 		var meshes: Array[MeshInstance3D] = []
 		for ch in w.get_children():
 			if ch is MeshInstance3D and ch.mesh is ArrayMesh and (ch.mesh as ArrayMesh).get_surface_count() > 0:

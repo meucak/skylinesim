@@ -58,6 +58,10 @@ var env_node: WorldEnvironment
 var sun: DirectionalLight3D
 var _sea_mat: Material
 var _sea_mesh: MeshInstance3D
+var _base_lod_high: MeshInstance3D
+var _base_lod_low: MeshInstance3D
+var _patch_meshes: Array[MeshInstance3D] = []
+var _is_high_alt_lod := false
 var _dem_normal_tex: Texture2D
 var _patch_normal_tex: Texture2D
 var _cloud_mm: MultiMeshInstance3D
@@ -391,7 +395,45 @@ func _build_normal_maps() -> void:
 		_patch_normal_tex = ImageTexture.create_from_image(pimg)
 
 
-func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, tex_path: String, lon_w: float, lon_e: float, lat_n: float, lat_s: float, y_bias: float, normal_tex: Texture2D = null, normal_scale := 1.0) -> void:
+func update_altitude_lod(cam_pos: Vector3, weather_idx: int) -> void:
+	# Dinamik irtifa tabanlı çözünürlük (LOD):
+	# - Alçakta (<= 2600 m): yüksek çözünürlüklü arazi + yüksek çözünürlüklü havalimanı uydu yamaları
+	# - Yüksekte (> 3200 m): düşük poligonlu hafif arazi (tüm 236 km harita kesintisiz görünür!)
+	# - Çok yüksekte (> 5500 m): mikro yama dokuları gizlenir (GPU tasarrufu)
+	var alt_m := maxf(cam_pos.y, 0.0)
+	if not _is_high_alt_lod and alt_m > 3200.0:
+		_is_high_alt_lod = true
+		if _base_lod_high != null:
+			_base_lod_high.visible = false
+		if _base_lod_low != null:
+			_base_lod_low.visible = true
+	elif _is_high_alt_lod and alt_m < 2600.0:
+		_is_high_alt_lod = false
+		if _base_lod_high != null:
+			_base_lod_high.visible = true
+		if _base_lod_low != null:
+			_base_lod_low.visible = false
+
+	var show_patches := (alt_m <= 5500.0)
+	for pm in _patch_meshes:
+		if pm.visible != show_patches:
+			pm.visible = show_patches
+
+	# Deniz düzlemi kamerayı takip etsin -> haritanın ucuna gidince deniz ASLA bitmez!
+	if _sea_mesh != null:
+		_sea_mesh.position.x = roundf(cam_pos.x / 4000.0) * 4000.0
+		_sea_mesh.position.z = roundf(cam_pos.z / 4000.0) * 4000.0
+
+	# Sis yoğunluğunu irtifaya göre yumuşat (yüksekte ufuk kesilmez, alçakta doğal atmosfer)
+	if env_node != null and env_node.environment != null:
+		if weather_idx == 2:
+			env_node.environment.fog_density = 0.00032
+		else:
+			var hi_t := smoothstep(600.0, 14000.0, alt_m)
+			env_node.environment.fog_density = lerpf(0.000075, 0.000014, hi_t)
+
+
+func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, tex_path: String, lon_w: float, lon_e: float, lat_n: float, lat_s: float, y_bias: float, normal_tex: Texture2D = null, normal_scale := 1.0) -> MeshInstance3D:
 	var my_n := _merc_y(lat_n)
 	var my_s := _merc_y(lat_s)
 	var verts := PackedVector3Array()
@@ -445,19 +487,30 @@ func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, te
 	mat.metallic = 0.0
 	mat.cull_mode = BaseMaterial3D.CULL_BACK
 	mi.material_override = mat
+	mi.extra_cull_margin = 5000.0
 	add_child(mi)
+	return mi
 
 
 func _build_base_terrain() -> void:
-	var n := 96 if _quality_tier == 0 else (120 if _quality_tier == 1 else 140)
-	_build_terrain_patch(
+	var n_hi := 96 if _quality_tier == 0 else (120 if _quality_tier == 1 else 140)
+	var n_lo := 52 if _quality_tier == 0 else 64
+	_base_lod_high = _build_terrain_patch(
 		world_min_x, world_max_x, world_min_z, world_max_z,
-		n, MAP_DIR + "/sat_base.jpg",
+		n_hi, MAP_DIR + "/sat_base.jpg",
 		_lon_w, _lon_e, _lat_n, _lat_s, -0.55, _dem_normal_tex, 1.85
 	)
+	_base_lod_low = _build_terrain_patch(
+		world_min_x, world_max_x, world_min_z, world_max_z,
+		n_lo, MAP_DIR + "/sat_base.jpg",
+		_lon_w, _lon_e, _lat_n, _lat_s, -10.0, _dem_normal_tex, 1.45
+	)
+	_base_lod_low.visible = false
+	_is_high_alt_lod = false
 
 
 func _build_patch_overlays() -> void:
+	_patch_meshes.clear()
 	if not _meta.has("patches"):
 		return
 	var pn_seg := 32 if _quality_tier == 0 else (40 if _quality_tier == 1 else 48)
@@ -469,11 +522,12 @@ func _build_patch_overlays() -> void:
 		var ps: float = float(p["lat_s"])
 		var nw := ll_to_xz(pw, pn)
 		var se := ll_to_xz(pe, ps)
-		_build_terrain_patch(
+		var pmi := _build_terrain_patch(
 			nw.x, se.x, nw.y, se.y,
 			pn_seg, "%s/sat_%s.jpg" % [MAP_DIR, pname],
 			pw, pe, pn, ps, 0.02, _patch_normal_tex, 0.55
 		)
+		_patch_meshes.append(pmi)
 
 
 func _make_sea_material(tier: int) -> Material:
@@ -505,10 +559,11 @@ void fragment() {
 func _build_sea() -> void:
 	_sea_mat = _make_sea_material(_quality_tier)
 	var pm := PlaneMesh.new()
-	pm.size = Vector2(44000.0, 44000.0)
+	pm.size = Vector2(440000.0, 440000.0)
 	_sea_mesh = MeshInstance3D.new()
 	_sea_mesh.mesh = pm
 	_sea_mesh.position.y = SEA_LEVEL - 0.15
+	_sea_mesh.extra_cull_margin = 5000.0
 	_sea_mesh.material_override = _sea_mat
 	add_child(_sea_mesh)
 

@@ -167,7 +167,7 @@ func _apply_settings() -> void:
 	if world != null:
 		world.apply_quality(settings.graphics_quality)
 	if cam != null:
-		cam.far = 14000.0 if settings.graphics_quality == 0 else (18000.0 if settings.graphics_quality == 1 else 22000.0)
+		cam.far = 28000.0 if settings.graphics_quality == 0 else (42000.0 if settings.graphics_quality == 1 else 65000.0)
 	if DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if settings.vsync else DisplayServer.VSYNC_DISABLED)
 
@@ -972,6 +972,7 @@ func _process(dt: float) -> void:
 		if _crash_timer <= 0.0 and fm.crashed and state == State.FLY:
 			_show_crash_overlay()
 	_update_camera(dt)
+	world.update_altitude_lod(cam.global_position, _weather_idx)
 	if absf(fm.flaps_deg - _prev_flaps_deg) > 0.15:
 		_flaps_snd_t = 0.25
 		_prev_flaps_deg = fm.flaps_deg
@@ -1026,6 +1027,13 @@ func _update_camera(dt: float) -> void:
 	var vib := fm.out_buffet * 0.16 + _td_shake
 	var shake := Vector3(sin(_shake_t * 1.3), cos(_shake_t * 1.7), 0.0) * vib
 
+	# Dinamik görüş mesafesi: irtifaya göre ufuk çizgisi (ön taraftaki arazi ASLA kesilmez!)
+	var base_far := 28000.0 if settings.graphics_quality == 0 else (42000.0 if settings.graphics_quality == 1 else 65000.0)
+	var alt_m := maxf(fm.pos.y, 0.0)
+	var horizon_m := sqrt(2.0 * 6371000.0 * maxf(alt_m, 40.0))
+	cam.far = clampf(maxf(base_far, horizon_m * 0.72 + 18000.0), base_far, 260000.0)
+	var ext_near := 2.4 if alt_m > 1800.0 else 0.8
+
 	match _cam_mode:
 		0: # F1 3B Kokpit + mouse-look + G-kuvveti kafa ataleti
 			cam.near = 0.08
@@ -1038,7 +1046,7 @@ func _update_camera(dt: float) -> void:
 			cam.global_transform = Transform3D(fm.basis * head_b, fm.pos + fm.basis * (Vector3(spec["cockpit_pos"]) + head_g + shake * 0.12))
 			rig.update_cockpit(fm, dt)
 		1: # F2 Serbest Harici Orbit
-			cam.near = 0.8
+			cam.near = ext_near
 			var ox := cos(_orbit_pitch) * sin(_orbit_yaw) * _orbit_dist
 			var oy := sin(_orbit_pitch) * _orbit_dist
 			var oz := cos(_orbit_pitch) * cos(_orbit_yaw) * _orbit_dist
@@ -1048,7 +1056,7 @@ func _update_camera(dt: float) -> void:
 			cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-10.0 * dt))
 			cam.look_at(fm.pos + Vector3(0, 1.2, 0), Vector3.UP)
 		2: # F3 Flyby
-			cam.near = 0.8
+			cam.near = ext_near
 			cam.global_position = _flyby_anchor
 			if fm.pos.distance_squared_to(_flyby_anchor) > 1.0:
 				cam.look_at(fm.pos + Vector3(0, 1.0, 0), Vector3.UP)
@@ -1056,7 +1064,7 @@ func _update_camera(dt: float) -> void:
 			cam.near = 0.25
 			cam.global_transform = Transform3D(fm.basis, fm.pos + fm.basis * (Vector3(spec["nose_pos"]) + shake * 0.18))
 		_: # F4 Dinamik Takip (hafif yatış ve hız vektörü bağlantılı — ağırlık hissi!)
-			cam.near = 0.8
+			cam.near = ext_near
 			var yaw := fm.yaw_angle()
 			_cam_yaw = lerp_angle(_cam_yaw, yaw, 1.0 - exp(-3.4 * dt))
 			var back := Vector3(-sin(_cam_yaw), 0.0, cos(_cam_yaw))

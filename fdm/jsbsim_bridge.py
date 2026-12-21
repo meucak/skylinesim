@@ -216,7 +216,7 @@ class JSBSimBridge:
         el_trim = -0.38
         ail_trim = 0.085
         rud_trim = 0.0
-        for _ in range(10):
+        for _ in range(14):
             self._safe_set("ic/h-sl-ft", alt_ft)
             self._safe_set("ic/vc-kts", vc_kt)
             self._safe_set("ic/alpha-deg", 0.6)
@@ -245,8 +245,8 @@ class JSBSimBridge:
             q_val = self._safe_get("velocities/q-rad_sec", 0.0)
             p_val = self._safe_get("velocities/p-rad_sec", 0.0)
             el_trim = max(-0.55, min(0.55, el_trim - (1.0 - gz) * 0.05 + q_val * 0.25))
-            ail_trim = max(-0.35, min(0.35, ail_trim - p_val * 0.30))
-            if abs(gz - 1.0) < 0.015 and abs(p_val) < 0.005 and abs(q_val) < 0.005:
+            ail_trim = max(-0.35, min(0.35, ail_trim - p_val * 0.45))
+            if abs(gz - 1.0) < 0.015 and abs(p_val) < 0.004 and abs(q_val) < 0.005:
                 break
         # Final clean initialized state at solved trim with Merlin roaring
         self._safe_set("ic/h-sl-ft", alt_ft)
@@ -392,16 +392,24 @@ class JSBSimBridge:
         self.has_tank_selector = self._has_prop("/controls/fuel/tank-selector")
         self._measure_rpm_and_type()
 
-        # Total fuel capacity (fallback to initial contents when XML exports capacity-lbs=0, e.g. Concorde)
+        # Total fuel capacity (fallback to initial contents when XML omits capacity-lbs, e.g. Concorde / X15)
         cap = 0.0
         cont = 0.0
         for ti in range(20):
+            has_any = False
+            try:
+                v = float(self.fdm.get_property_value(f"propulsion/tank[{ti}]/contents-lbs"))
+                cont += v
+                has_any = True
+            except Exception:
+                pass
             try:
                 c = float(self.fdm.get_property_value(f"propulsion/tank[{ti}]/capacity-lbs"))
-                v = float(self.fdm.get_property_value(f"propulsion/tank[{ti}]/contents-lbs"))
                 cap += c
-                cont += v
+                has_any = True
             except Exception:
+                pass
+            if not has_any:
                 break
         self.fuel_cap_lbs = max(cap if cap > 10.0 else cont, 100.0)
 
@@ -531,6 +539,15 @@ class JSBSimBridge:
 
         # Neutralize p51d crash-detect freeze flag if tripped during settle
         self._safe_set("systems/crash-detect/crashed", 0.0)
+        # Re-capture actual fuel contents if higher (e.g. X15 tanks filled during _start_engines)
+        fuel_now = 0.0
+        for ti in range(20):
+            try:
+                fuel_now += float(self.fdm.get_property_value(f"propulsion/tank[{ti}]/contents-lbs"))
+            except Exception:
+                break
+        if fuel_now > self.fuel_cap_lbs:
+            self.fuel_cap_lbs = fuel_now
         return self.pack_state()
 
     def step(self, data: bytes) -> bytes:
