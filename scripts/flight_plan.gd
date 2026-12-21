@@ -42,6 +42,38 @@ func undo() -> void:
 		route_name = "BOŞ ROTA"
 
 
+func remove_waypoint(idx: int) -> void:
+	if idx < 0 or idx >= waypoints.size():
+		return
+	waypoints.remove_at(idx)
+	active_idx = mini(active_idx, maxi(waypoints.size() - 1, 0))
+	if waypoints.is_empty():
+		route_name = "BOŞ ROTA"
+
+
+func set_waypoint_alt_ft(idx: int, alt_ft: float) -> void:
+	if idx < 0 or idx >= waypoints.size():
+		return
+	waypoints[idx]["alt_m"] = clampf(alt_ft, 100.0, 50000.0) / M_TO_FT
+
+
+func add_vfr_final(world: WorldBuilder, rwy: Dictionary) -> void:
+	if world == null:
+		return
+	var rwy_c := world.ll_to_xz(float(rwy["lon"]), float(rwy["lat"]))
+	var hdg_r := deg_to_rad(float(rwy["hdg"]))
+	var fwd := Vector2(sin(hdg_r), -cos(hdg_r))
+	var thr := rwy_c - fwd * float(rwy.get("thr_back_m", 1480.0))
+	var elev_m := float(rwy.get("elev_m", 93.0))
+	var base_id := str(rwy.get("id", "RWY"))
+	# 3 NM final fix at ~1000 ft AGL (3 deg glideslope ~950 ft) + threshold
+	var final_p := thr - fwd * 5556.0
+	add_waypoint_xz(world, final_p.x, final_p.y, "%s FIN" % base_id.split(" ")[0], elev_m + 305.0)
+	add_waypoint_xz(world, thr.x, thr.y, base_id, elev_m + 15.0)
+	if route_name == "BOŞ ROTA" or route_name == "ÖZEL ROTA":
+		route_name = "VFR → %s" % base_id
+
+
 func add_waypoint_xz(world: WorldBuilder, x: float, z: float, custom_name := "", alt_m := -1.0) -> void:
 	var ll := world.xz_to_ll(x, z) if world != null else Vector2.ZERO
 	var gh := maxf(world.height(x, z), WorldBuilder.SEA_LEVEL) if world != null else 0.0

@@ -9,7 +9,7 @@ extends RefCounted
 ##             stall/Vne zarf koruması, pilot lövye override disconnect.
 
 enum LatMode { ROL, HDG, LNAV, LOC }
-enum VertMode { PIT, ALT, VS, FLCH, VNAV, GS }
+enum VertMode { PIT, ALT, VS, FLCH, VNAV, GS, FLARE, ROLLOUT }
 
 const M_TO_FT := 3.28084
 const FT_TO_M := 0.3048
@@ -117,7 +117,7 @@ func disengage(reason := "AP OFF") -> void:
 	apr_armed = false
 	if lat_mode == LatMode.LOC:
 		lat_mode = LatMode.ROL
-	if vert_mode == VertMode.GS:
+	if vert_mode in [VertMode.GS, VertMode.FLARE, VertMode.ROLLOUT]:
 		vert_mode = VertMode.ALT
 	_i_pitch = 0.0
 	_i_roll = 0.0
@@ -179,7 +179,7 @@ func toggle_apr(fm: JSBSimClient = null) -> void:
 	if not apr_armed:
 		if lat_mode == LatMode.LOC:
 			lat_mode = LatMode.HDG
-		if vert_mode == VertMode.GS:
+		if vert_mode in [VertMode.GS, VertMode.FLARE, VertMode.ROLLOUT]:
 			vert_mode = VertMode.ALT
 	_mark_changed()
 
@@ -220,6 +220,8 @@ func vert_label() -> String:
 		VertMode.FLCH: return "FLCH"
 		VertMode.VNAV: return "VNAV"
 		VertMode.GS: return "GS"
+		VertMode.FLARE: return "FLARE"
+		VertMode.ROLLOUT: return "RLOUT"
 		_: return "PIT"
 
 
@@ -325,9 +327,30 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 
 	if fm == null or dt <= 0.0001:
 		return {"override": false}
-	if fm.crashed or (engaged and fm.out_on_ground):
+	if fm.crashed:
 		if engaged:
-			disengage("GROUND" if fm.out_on_ground else "CRASH")
+			disengage("CRASH")
+		return {"override": false}
+	if engaged and fm.out_on_ground:
+		if vert_mode == VertMode.FLARE or vert_mode == VertMode.GS:
+			vert_mode = VertMode.ROLLOUT
+			_mark_changed()
+		if vert_mode == VertMode.ROLLOUT:
+			if fm.out_speed < 7.7:
+				disengage("AUTOLAND OK")
+				return {"override": false}
+			var rwy: Dictionary = ILS_RUNWAYS[ils_idx]
+			var hdg_err := wrapf(float(rwy["hdg"]) - fm.heading_deg(), -180.0, 180.0)
+			return {
+				"override": true,
+				"pitch": 0.0,
+				"roll": 0.0,
+				"yaw": clampf(hdg_err * 0.045, -0.55, 0.55),
+				"throttle": 0.0,
+				"brake": 0.65,
+				"speedbrake": true,
+			}
+		disengage("GROUND")
 		return {"override": false}
 
 	# Pilot lövyeye sert basarsa otomatik AP disengage (gerçek uçak koruması!)
@@ -419,8 +442,25 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 		VertMode.GS:
 			if ils_data.is_empty():
 				ils_data = _compute_ils(fm, world, _spec_bank_lim)
-			vs_cmd_mps = float(ils_data["gs_vs_mps"])
-			want_pitch_deg = _vs_to_pitch_deg(fm, vs_cmd_mps, vs_mps)
+			var agl_gs := maxf(fm.pos.y - float(ils_data["elev_m"]), 0.0)
+			if engaged and agl_gs < 16.0 and float(ils_data["dist_to_thr"]) < 900.0:
+				vert_mode = VertMode.FLARE
+				_mark_changed()
+				thr_override = 0.0
+				want_pitch_deg = clampf(rad_to_deg(fm.pitch_angle()) + 2.0, 1.5, 11.0)
+			else:
+				vs_cmd_mps = float(ils_data["gs_vs_mps"])
+				want_pitch_deg = _vs_to_pitch_deg(fm, vs_cmd_mps, vs_mps)
+		VertMode.FLARE:
+			if ils_data.is_empty():
+				ils_data = _compute_ils(fm, world, _spec_bank_lim)
+			var agl_fl := maxf(fm.pos.y - float(ils_data["elev_m"]), 0.0)
+			if agl_fl < 8.0:
+				bank_cmd_deg = clampf(bank_cmd_deg, -5.0, 5.0)
+				fd_bank_cmd_deg = bank_cmd_deg
+			thr_override = 0.0
+			var flare_vs := clampf(-0.7 - (agl_fl / 16.0) * 1.9, -2.8, -0.7)
+			want_pitch_deg = clampf(_vs_to_pitch_deg(fm, flare_vs, vs_mps), 1.5, 11.0)
 		_: # PIT
 			want_pitch_deg = clampf(target_pitch_deg, -14.0, 18.0)
 

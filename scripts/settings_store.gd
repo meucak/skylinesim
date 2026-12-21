@@ -25,6 +25,9 @@ var gyro_enabled := false
 var graphics_quality := 1       # 0=LOW, 1=BALANCED, 2=HIGH
 var vsync := true
 var master_volume := 0.85       # 0.0 .. 1.0
+var g_damage_enabled := true    # G kaynaklı yapısal aşırı yük / ölme
+var g_blackout_enabled := true  # G kaynaklı ekran karartması (blackout/redout)
+var infinite_fuel := false      # Sınırsız yakıt (yakıt bitmez)
 
 
 static func detect_default_quality() -> int:
@@ -69,6 +72,9 @@ func reset_defaults() -> void:
 	graphics_quality = detect_default_quality()
 	vsync = true
 	master_volume = 0.85
+	g_damage_enabled = true
+	g_blackout_enabled = true
+	infinite_fuel = false
 	save_cfg()
 
 
@@ -87,6 +93,10 @@ func load_cfg() -> void:
 	graphics_quality = int(cf.get_value("graphics", "quality", graphics_quality))
 	vsync = bool(cf.get_value("graphics", "vsync", vsync))
 	master_volume = float(cf.get_value("audio", "master_volume", master_volume))
+	var old_gloc := bool(cf.get_value("gameplay", "g_loc_enabled", true))
+	g_damage_enabled = bool(cf.get_value("gameplay", "g_damage_enabled", old_gloc))
+	g_blackout_enabled = bool(cf.get_value("gameplay", "g_blackout_enabled", old_gloc))
+	infinite_fuel = bool(cf.get_value("gameplay", "infinite_fuel", infinite_fuel))
 	clamp_all()
 
 
@@ -104,6 +114,9 @@ func save_cfg() -> void:
 	cf.set_value("graphics", "quality", graphics_quality)
 	cf.set_value("graphics", "vsync", vsync)
 	cf.set_value("audio", "master_volume", master_volume)
+	cf.set_value("gameplay", "g_damage_enabled", g_damage_enabled)
+	cf.set_value("gameplay", "g_blackout_enabled", g_blackout_enabled)
+	cf.set_value("gameplay", "infinite_fuel", infinite_fuel)
 	cf.save(settings_path)
 
 
@@ -320,6 +333,17 @@ func build_settings_modal(on_changed: Callable, on_close: Callable) -> CanvasLay
 		func(): return master_volume,
 		func(v: float): master_volume = v,
 		func(v: float): return "%d%%" % int(round(v * 100.0)))
+
+	add_section.call("GERÇEKÇİLİK & UÇUŞ KURALLARI")
+	add_toggle.call("G ile Ölme / Yapısal Hasar",
+		func(): return g_damage_enabled,
+		func(on: bool): g_damage_enabled = on)
+	add_toggle.call("G Ekran Karartması (Blackout / Redout)",
+		func(): return g_blackout_enabled,
+		func(on: bool): g_blackout_enabled = on)
+	add_toggle.call("Sınırsız Yakıt (Yakıt Bitmez)",
+		func(): return infinite_fuel,
+		func(on: bool): infinite_fuel = on)
 
 	var foot := HBoxContainer.new()
 	foot.add_theme_constant_override("separation", 10)

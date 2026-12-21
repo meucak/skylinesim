@@ -28,11 +28,18 @@ var _canvas: Control
 var _lbl_summary: Label
 var _lbl_cursor: Label
 var _btn_add_mode: Button
+var _btn_wp_list: Button
+var _wp_drawer: PanelContainer
+var _wp_list_box: VBoxContainer
+var _default_alt_spin: SpinBox
+var _default_alt_ft := 3000.0
+var _vfr_rwy_idx := 0
 
 var _zoom := 1.4
 var _center_uv := Vector2(0.45, 0.42)
 var _add_mode := true
 var _dragging := false
+var _drag_btn := 0
 var _drag_moved := 0.0
 var _down_pos := Vector2.ZERO
 var _touch_pts := {}
@@ -98,6 +105,7 @@ func open_map() -> void:
 	if _patches.is_empty() and world != null:
 		_load_patches()
 	center_on_aircraft()
+	_rebuild_wp_list()
 	_update_labels()
 	if _canvas != null:
 		_canvas.queue_redraw()
@@ -181,13 +189,55 @@ func _build_ui() -> void:
 	tsp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	th.add_child(tsp)
 
-	th.add_child(_mk_btn("İST→ESK", func(): if plan != null: plan.load_preset(world, "ist_esk"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 76))
-	th.add_child(_mk_btn("DİREKT", func(): if plan != null: plan.load_preset(world, "direct"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 68))
-	th.add_child(_mk_btn("BOĞAZ", func(): if plan != null: plan.load_preset(world, "bosphorus"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 64))
-	th.add_child(_mk_btn("ULUDAĞ", func(): if plan != null: plan.load_preset(world, "uludag"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 68))
-	th.add_child(_mk_btn("✕ KAPAT", close_map, C_GOLD, C_VOID, C_GOLD, 82))
+	th.add_child(_mk_btn("İST→ESK", func(): if plan != null: plan.load_preset(world, "ist_esk"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 74))
+	th.add_child(_mk_btn("DİREKT", func(): if plan != null: plan.load_preset(world, "direct"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 64))
+	th.add_child(_mk_btn("BOĞAZ", func(): if plan != null: plan.load_preset(world, "bosphorus"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 60))
+	th.add_child(_mk_btn("ULUDAĞ", func(): if plan != null: plan.load_preset(world, "uludag"); _refresh_map(), C_BORDER, C_INK, C_ELEV, 64))
+	th.add_child(_mk_btn("VFR FİNAL", func():
+		if plan != null and world != null:
+			var rwy: Dictionary = Autopilot.ILS_RUNWAYS[_vfr_rwy_idx % Autopilot.ILS_RUNWAYS.size()]
+			_vfr_rwy_idx = (_vfr_rwy_idx + 1) % Autopilot.ILS_RUNWAYS.size()
+			plan.add_vfr_final(world, rwy)
+			_refresh_map(), C_GREEN, C_GREEN, C_ELEV, 82))
+	_btn_wp_list = _mk_btn("WP İRTİFA", func():
+		if _wp_drawer != null:
+			_wp_drawer.visible = not _wp_drawer.visible
+			if _wp_drawer.visible:
+				_rebuild_wp_list(), C_MAGENTA, C_MAGENTA, C_ELEV, 82)
+	th.add_child(_btn_wp_list)
+	th.add_child(_mk_btn("✕ KAPAT", close_map, C_GOLD, C_VOID, C_GOLD, 80))
 
-	# Alt bar: Araçlar + Rota Özeti + İmleç Koordinatları
+	# Sağ tarafta açılır Waypoint İrtifa Düzenleme Paneli
+	_wp_drawer = PanelContainer.new()
+	_wp_drawer.anchor_left = 1.0
+	_wp_drawer.anchor_right = 1.0
+	_wp_drawer.anchor_top = 0.0
+	_wp_drawer.anchor_bottom = 1.0
+	_wp_drawer.offset_left = -258.0
+	_wp_drawer.offset_right = -8.0
+	_wp_drawer.offset_top = 64.0
+	_wp_drawer.offset_bottom = -68.0
+	_wp_drawer.visible = false
+	_wp_drawer.add_theme_stylebox_override("panel", _box(C_PANEL, C_BORDER, 1, 3, 10, 8))
+	root.add_child(_wp_drawer)
+	var dw_vb := VBoxContainer.new()
+	dw_vb.add_theme_constant_override("separation", 6)
+	_wp_drawer.add_child(dw_vb)
+	var dw_hdr := Label.new()
+	dw_hdr.text = "WAYPOINT İRTİFALARI (FT)"
+	dw_hdr.add_theme_font_size_override("font_size", 11)
+	dw_hdr.add_theme_color_override("font_color", C_MAGENTA)
+	dw_vb.add_child(dw_hdr)
+	var dw_scroll := ScrollContainer.new()
+	dw_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	dw_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	dw_vb.add_child(dw_scroll)
+	_wp_list_box = VBoxContainer.new()
+	_wp_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wp_list_box.add_theme_constant_override("separation", 5)
+	dw_scroll.add_child(_wp_list_box)
+
+	# Alt bar: Araçlar + Varsayılan WP İrtifa + Rota Özeti + İmleç Koordinatları
 	var bot := PanelContainer.new()
 	bot.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	bot.offset_top = -60
@@ -203,7 +253,23 @@ func _build_ui() -> void:
 		_btn_add_mode.add_theme_color_override("font_color", C_MAGENTA if _add_mode else C_MUTED),
 		C_MAGENTA, C_MAGENTA, C_ELEV, 104)
 	bh.add_child(_btn_add_mode)
-	bh.add_child(_mk_btn("GERİ AL", func(): if plan != null: plan.undo(); _refresh_map(), C_BORDER, C_INK, C_ELEV, 74))
+
+	var alt_lbl := Label.new()
+	alt_lbl.text = "ALT:"
+	alt_lbl.add_theme_font_size_override("font_size", 10)
+	alt_lbl.add_theme_color_override("font_color", C_MUTED)
+	bh.add_child(alt_lbl)
+	_default_alt_spin = SpinBox.new()
+	_default_alt_spin.min_value = 500
+	_default_alt_spin.max_value = 45000
+	_default_alt_spin.step = 500
+	_default_alt_spin.value = _default_alt_ft
+	_default_alt_spin.suffix = " ft"
+	_default_alt_spin.custom_minimum_size = Vector2(96, 36)
+	_default_alt_spin.value_changed.connect(func(v: float): _default_alt_ft = v)
+	bh.add_child(_default_alt_spin)
+
+	bh.add_child(_mk_btn("GERİ AL", func(): if plan != null: plan.undo(); _refresh_map(), C_BORDER, C_INK, C_ELEV, 70))
 	bh.add_child(_mk_btn("TEMİZLE", func(): if plan != null: plan.clear(); _refresh_map(), Color(0.65, 0.22, 0.20), C_INK, Color(0.22, 0.08, 0.08), 74))
 	bh.add_child(_mk_btn("−", func(): _zoom = clampf(_zoom * 0.76, 1.0, 12.0); _refresh_map(), C_BORDER, C_INK, C_ELEV, 42))
 	bh.add_child(_mk_btn("+", func(): _zoom = clampf(_zoom * 1.32, 1.0, 12.0); _refresh_map(), C_BORDER, C_INK, C_ELEV, 42))
@@ -228,7 +294,54 @@ func _build_ui() -> void:
 	info_vb.add_child(_lbl_cursor)
 
 
+func _rebuild_wp_list() -> void:
+	if _wp_list_box == null:
+		return
+	for ch in _wp_list_box.get_children():
+		ch.queue_free()
+	if plan == null or plan.waypoints.is_empty():
+		var el := Label.new()
+		el.text = "Sol tıkla waypoint ekleyin.\nSağ tık sürükleyip gezinin."
+		el.add_theme_font_size_override("font_size", 10)
+		el.add_theme_color_override("font_color", C_MUTED)
+		_wp_list_box.add_child(el)
+		return
+	for i in plan.waypoints.size():
+		var wp: Dictionary = plan.waypoints[i]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var nl := Label.new()
+		nl.text = "%d %s" % [i + 1, str(wp["name"])]
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nl.clip_text = true
+		nl.add_theme_font_size_override("font_size", 10)
+		nl.add_theme_color_override("font_color", C_GOLD if (i == plan.active_idx and not bool(wp["passed"])) else C_INK)
+		row.add_child(nl)
+		var sb := SpinBox.new()
+		sb.min_value = 200
+		sb.max_value = 45000
+		sb.step = 250
+		sb.value = roundf(float(wp["alt_m"]) * FlightPlan.M_TO_FT / 50.0) * 50.0
+		sb.suffix = "ft"
+		sb.custom_minimum_size = Vector2(88, 28)
+		var widx := i
+		sb.value_changed.connect(func(v: float):
+			if plan != null:
+				plan.set_waypoint_alt_ft(widx, v)
+				if _canvas != null:
+					_canvas.queue_redraw())
+		row.add_child(sb)
+		var db := _mk_btn("✕", func():
+			if plan != null:
+				plan.remove_waypoint(widx)
+				_refresh_map(), C_BORDER, Color("ff6666"), C_ELEV, 28)
+		db.custom_minimum_size = Vector2(28, 28)
+		row.add_child(db)
+		_wp_list_box.add_child(row)
+
+
 func _refresh_map() -> void:
+	_rebuild_wp_list()
 	_update_labels()
 	if _canvas != null:
 		_canvas.queue_redraw()
@@ -257,7 +370,7 @@ func _update_labels() -> void:
 	if _lbl_summary == null:
 		return
 	if plan == null or plan.waypoints.is_empty():
-		_lbl_summary.text = "ROTA YOK · Haritaya dokunarak waypoint ekleyin (Oyun duraklatıldı)"
+		_lbl_summary.text = "ROTA YOK · Sol tık: WP ekle · Sağ tık sürükle: Gez"
 	else:
 		var tot_nm := plan.get_total_distance_nm()
 		var gs := maxf(fm.out_speed if fm != null else 0.0, 90.0)
@@ -279,7 +392,9 @@ func _try_add_wp_at_screen(p: Vector2) -> void:
 	if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0:
 		return
 	var xz := world.sat_uv_to_xz(uv.x, uv.y)
-	plan.add_waypoint_xz(world, xz.x, xz.y)
+	var ground_ft := maxf(world.height(xz.x, xz.y), WorldBuilder.SEA_LEVEL) * FlightPlan.M_TO_FT
+	var alt_m := maxf(_default_alt_ft, ground_ft + 300.0) / FlightPlan.M_TO_FT
+	plan.add_waypoint_xz(world, xz.x, xz.y, "", alt_m)
 	_refresh_map()
 
 
@@ -301,15 +416,23 @@ func _on_canvas_input(ev: InputEvent) -> void:
 			_refresh_map()
 		elif mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
-				_dragging = true
+				_dragging = not _add_mode
+				_drag_btn = MOUSE_BUTTON_LEFT
 				_drag_moved = 0.0
 				_down_pos = mb.position
-			else:
-				if _dragging and _drag_moved < 10.0:
+				if _add_mode:
 					_try_add_wp_at_screen(mb.position)
+			else:
+				if _drag_btn == MOUSE_BUTTON_LEFT:
+					_dragging = false
+		elif mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE:
+			if mb.pressed:
+				_dragging = true
+				_drag_btn = mb.button_index
+				_drag_moved = 0.0
+				_down_pos = mb.position
+			elif _drag_btn == mb.button_index:
 				_dragging = false
-		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
-			_try_add_wp_at_screen(mb.position)
 	elif ev is InputEventMouseMotion:
 		var mm := ev as InputEventMouseMotion
 		_cursor_uv = _scr_to_uv(mm.position).clamp(Vector2.ZERO, Vector2.ONE)
@@ -412,6 +535,8 @@ func _draw_map() -> void:
 			_canvas.draw_circle(sp, r, col)
 			var lbl := "%d %s" % [i + 1, str(wp["name"])]
 			_canvas.draw_string(_font, sp + Vector2(12, 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+			var alt_lbl_txt := "%d ft" % int(round(float(wp["alt_m"]) * FlightPlan.M_TO_FT))
+			_canvas.draw_string(_font, sp + Vector2(12, 16), alt_lbl_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_CYAN)
 
 	# 6) Uçağın canlı konumu ve yönü
 	if fm != null:

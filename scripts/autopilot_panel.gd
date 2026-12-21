@@ -3,10 +3,13 @@ extends CanvasLayer
 ## Garmin G1000 FMA (üst tek şerit) + FlyByWire A32NX FCU / Boeing MCP (açılır otopilot paneli).
 ## Renk kuralı: Aktif=#00E054 (yeşil), Armed=#F0F4F8 (beyaz), Seçili=#00D4FF (cyan), DISC=#FF3B30 (kırmızı).
 
+signal time_warp_clicked
+
 var ap: Autopilot
 var fm: JSBSimClient
 var plan: FlightPlan
 var panel_open := false
+var time_warp := 1
 
 var _fma: Control
 var _mcp_wrap: PanelContainer
@@ -27,6 +30,7 @@ var _btn_ap: Button
 var _btn_fd: Button
 var _btn_disc: Button
 var _btn_toggle: Button
+var _btn_warp: Button
 
 
 func _ready() -> void:
@@ -85,14 +89,18 @@ func _build_mcp() -> void:
 	outer_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.add_child(outer_vb)
 
-	# Üst küçük açma/kapama sekmesi
+	# Üst küçük açma/kapama sekmesi + Time Warp butonu
 	var tab_hb := HBoxContainer.new()
 	tab_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	tab_hb.add_theme_constant_override("separation", 6)
 	tab_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	outer_vb.add_child(tab_hb)
 	_btn_toggle = AvionicsTheme.make_button("MCP ▾" if panel_open else "MCP ▴", AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER, AvionicsTheme.C_MUTED, Vector2(84, 22), 10, true)
 	_btn_toggle.pressed.connect(toggle_panel)
 	tab_hb.add_child(_btn_toggle)
+	_btn_warp = AvionicsTheme.make_button("1x", AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER, AvionicsTheme.C_CYAN, Vector2(46, 22), 10, true)
+	_btn_warp.pressed.connect(func(): time_warp_clicked.emit())
+	tab_hb.add_child(_btn_warp)
 
 	_mcp_wrap = PanelContainer.new()
 	_mcp_wrap.visible = panel_open
@@ -262,6 +270,15 @@ func _make_knob_col(parent: Node, title_txt: String, _fmt: Callable, step_cb: Ca
 	return {"box": vb, "val": vl}
 
 
+func set_time_warp_display(mult: int) -> void:
+	time_warp = mult
+	if _btn_warp != null:
+		_btn_warp.text = "%dx" % mult
+		var hi := (mult > 1)
+		_btn_warp.add_theme_color_override("font_color", AvionicsTheme.C_AMBER if mult >= 8 else (AvionicsTheme.C_ACTIVE if hi else AvionicsTheme.C_CYAN))
+		_btn_warp.add_theme_stylebox_override("normal", AvionicsTheme.box(Color("262010") if mult >= 8 else AvionicsTheme.C_BAR, AvionicsTheme.C_AMBER if mult >= 8 else (AvionicsTheme.C_ACTIVE if hi else AvionicsTheme.C_BORDER), 1, 3, 6, 2))
+
+
 func _paint_btn(b: Button, is_active: bool, is_armed := false, custom_active := AvionicsTheme.C_ACTIVE) -> void:
 	if b == null:
 		return
@@ -288,7 +305,7 @@ func _refresh() -> void:
 	_paint_btn(_btn_flch, ap.vert_mode == Autopilot.VertMode.FLCH)
 	_paint_btn(_btn_vnav, ap.vert_mode == Autopilot.VertMode.VNAV, false, AvionicsTheme.C_MAGENTA)
 	_paint_btn(_btn_vs, ap.vert_mode == Autopilot.VertMode.VS)
-	_paint_btn(_btn_apr, ap.lat_mode == Autopilot.LatMode.LOC and ap.vert_mode == Autopilot.VertMode.GS, ap.apr_armed)
+	_paint_btn(_btn_apr, ap.lat_mode == Autopilot.LatMode.LOC and ap.vert_mode in [Autopilot.VertMode.GS, Autopilot.VertMode.FLARE, Autopilot.VertMode.ROLLOUT], ap.apr_armed)
 	_paint_btn(_btn_ap, ap.engaged)
 	_paint_btn(_btn_fd, ap.fd_on)
 

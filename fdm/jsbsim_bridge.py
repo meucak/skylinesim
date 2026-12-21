@@ -100,6 +100,8 @@ class JSBSimBridge:
         self.rpm_min = 600.0
         self.rpm_max = 2700.0
         self.fuel_cap_lbs = 400.0
+        self.infinite_fuel = False
+        self._tank_init_lbs: dict[int, float] = {}
         self.crashed = False
         self.prev_on_ground = False
         self.retractable_gear = False
@@ -540,10 +542,13 @@ class JSBSimBridge:
         # Neutralize p51d crash-detect freeze flag if tripped during settle
         self._safe_set("systems/crash-detect/crashed", 0.0)
         # Re-capture actual fuel contents if higher (e.g. X15 tanks filled during _start_engines)
+        self._tank_init_lbs = {}
         fuel_now = 0.0
         for ti in range(20):
             try:
-                fuel_now += float(self.fdm.get_property_value(f"propulsion/tank[{ti}]/contents-lbs"))
+                v = float(self.fdm.get_property_value(f"propulsion/tank[{ti}]/contents-lbs"))
+                self._tank_init_lbs[ti] = v
+                fuel_now += v
             except Exception:
                 break
         if fuel_now > self.fuel_cap_lbs:
@@ -608,6 +613,9 @@ class JSBSimBridge:
         n_ticks = max(1, min(4, int(round(dt / SIM_DT)))) if dt > 0.0 else 1
         if not self.crashed:
             for _ in range(n_ticks):
+                if self.infinite_fuel and self._tank_init_lbs:
+                    for ti, init_lbs in self._tank_init_lbs.items():
+                        self._safe_set(f"propulsion/tank[{ti}]/contents-lbs", init_lbs)
                 if self.model == "Concorde":
                     self._pump_concorde_collectors()
                 if self.retractable_gear:
@@ -811,6 +819,12 @@ def main() -> None:
             cmd = data[:4]
             if cmd == b"PING":
                 sock.sendto(b"PONG", addr)
+            elif cmd == b"INF1":
+                bridge.infinite_fuel = True
+                sock.sendto(b"OK!!", addr)
+            elif cmd == b"INF0":
+                bridge.infinite_fuel = False
+                sock.sendto(b"OK!!", addr)
             elif cmd == b"QUIT":
                 break
             elif cmd == b"LOAD":

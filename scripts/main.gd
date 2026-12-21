@@ -8,6 +8,7 @@ extends Node3D
 enum State { MENU, FLY, PAUSE }
 
 const CAM_NAMES := ["F1 KOKPİT", "F2 HARİCİ", "F3 FLYBY", "F4 TAKİP", "F5 BURUN"]
+const TIME_WARPS: Array[int] = [1, 2, 3, 8, 10, 20]
 
 var state := State.MENU
 var world := WorldBuilder.new()
@@ -37,6 +38,14 @@ var recorder := FlightRecorder.new()
 var cam := Camera3D.new()
 var blob_shadow: MeshInstance3D
 var pause_layer: CanvasLayer
+var _pause_page := "MAIN"
+var _pause_title: Label
+var _pause_pages := {}
+var _pause_rec_btn: Button
+var _btn_rule_dmg: Button
+var _btn_rule_blk: Button
+var _btn_rule_fuel: Button
+var _time_warp_idx := 0
 var _is_mobile := false
 var _touch_override := false
 var _trim_takeoff_on := false
@@ -114,6 +123,7 @@ func _ready() -> void:
 
 	add_child(ap_panel)
 	ap_panel.setup(ap, fm, flight_plan)
+	ap_panel.time_warp_clicked.connect(func(): _cycle_time_warp(1))
 	ap_panel.visible = false
 	ap.disconnected.connect(func(_r: String): audio.play_chime())
 
@@ -168,6 +178,12 @@ func _apply_settings() -> void:
 		world.apply_quality(settings.graphics_quality)
 	if cam != null:
 		cam.far = 28000.0 if settings.graphics_quality == 0 else (42000.0 if settings.graphics_quality == 1 else 65000.0)
+	if fm != null:
+		fm.g_damage_enabled = settings.g_damage_enabled
+		fm.g_blackout_enabled = settings.g_blackout_enabled
+		fm.infinite_fuel = settings.infinite_fuel
+		fm.sync_rules()
+	_refresh_rule_buttons()
 	if DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if settings.vsync else DisplayServer.VSYNC_DISABLED)
 
@@ -235,9 +251,15 @@ func _handle_back_action() -> void:
 		_on_settings_closed()
 		return
 	if state == State.FLY:
+		# Android'de geri tuşu ile menü açılmaz; yalnızca ekrandaki menü tuşu kullanılır.
+		if _is_mobile:
+			return
 		_pause_flight()
 	elif state == State.PAUSE:
-		_resume_flight()
+		if _pause_page != "MAIN":
+			_set_pause_page("MAIN")
+		else:
+			_resume_flight()
 	elif state == State.MENU:
 		get_tree().quit()
 
@@ -358,6 +380,60 @@ func _touch_enabled() -> bool:
 	return _is_mobile or _touch_override
 
 
+func _make_pause_btn(txt: String, cb: Callable, bg_c: Color, bd_c := Color(0.28, 0.34, 0.42, 0.90), h := 44) -> Button:
+	var btn := Button.new()
+	btn.text = txt
+	btn.custom_minimum_size = Vector2(0, h)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_override("font", AvionicsTheme.font_bold())
+	btn.add_theme_font_size_override("font_size", 13)
+	btn.add_theme_color_override("font_color", AvionicsTheme.C_INK)
+	btn.add_theme_stylebox_override("normal", AvionicsTheme.box(bg_c, bd_c, 1, 3, 14, 6))
+	btn.add_theme_stylebox_override("hover", AvionicsTheme.box(bg_c.lightened(0.14), AvionicsTheme.C_CYAN, 1, 3, 14, 6))
+	btn.add_theme_stylebox_override("pressed", AvionicsTheme.box(bg_c.darkened(0.12), AvionicsTheme.C_ACTIVE, 1, 3, 14, 6))
+	btn.pressed.connect(cb)
+	return btn
+
+
+func _refresh_rule_buttons() -> void:
+	var paint_rule := func(b: Button, lbl: String, on: bool, on_col: Color) -> void:
+		if b == null:
+			return
+		b.text = "%s: %s" % [lbl, "AÇIK" if on else "KAPALI"]
+		b.add_theme_color_override("font_color", on_col if on else AvionicsTheme.C_MUTED)
+		b.add_theme_stylebox_override("normal", AvionicsTheme.box(Color("142419") if on else AvionicsTheme.C_ELEV, on_col if on else AvionicsTheme.C_BORDER, 1, 3, 14, 6))
+	paint_rule.call(_btn_rule_dmg, "G ile Ölme / Hasar", settings.g_damage_enabled, AvionicsTheme.C_AMBER)
+	paint_rule.call(_btn_rule_blk, "G Ekran Karartması", settings.g_blackout_enabled, AvionicsTheme.C_CYAN)
+	paint_rule.call(_btn_rule_fuel, "Sınırsız Yakıt", settings.infinite_fuel, AvionicsTheme.C_ACTIVE)
+
+
+func _cycle_time_warp(delta: int) -> void:
+	if delta == 0:
+		_time_warp_idx = 0
+	else:
+		_time_warp_idx = posmod(_time_warp_idx + delta, TIME_WARPS.size())
+	var m := TIME_WARPS[_time_warp_idx]
+	if ap_panel != null:
+		ap_panel.set_time_warp_display(m)
+	if hud != null and hud.has_method("show_msg"):
+		hud.call("show_msg", "ZAMAN HIZI: %dx" % m)
+
+
+func _set_pause_page(page_id: String) -> void:
+	_pause_page = page_id
+	for k in _pause_pages.keys():
+		(_pause_pages[k] as Control).visible = (str(k) == page_id)
+	if _pause_title != null:
+		match page_id:
+			"RESTART": _pause_title.text = "YENİDEN BAŞLAT"
+			"SPAWN": _pause_title.text = "KONUM IŞINLANMA"
+			"SYSTEM": _pause_title.text = "KURALLAR & AYARLAR"
+			_: _pause_title.text = "DURAKLATILDI"
+	if _pause_rec_btn != null and recorder != null:
+		_pause_rec_btn.text = "■  Kaydı Durdur" if recorder.recording else "●  Telemetri Kayıt"
+	_refresh_rule_buttons()
+
+
 func _build_pause_menu() -> void:
 	pause_layer = CanvasLayer.new()
 	pause_layer.layer = 20
@@ -374,122 +450,112 @@ func _build_pause_menu() -> void:
 	pause_layer.add_child(center)
 
 	var panel := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.04, 0.05, 0.065, 0.96)
-	sb.border_color = Color(0.83, 0.69, 0.22, 0.80)
-	sb.set_border_width_all(1)
+	var sb := AvionicsTheme.box(AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER_HI, 1, 4, 22, 18)
 	sb.border_width_top = 3
-	sb.content_margin_left = 20
-	sb.content_margin_right = 20
-	sb.content_margin_top = 16
-	sb.content_margin_bottom = 16
+	sb.border_color = AvionicsTheme.C_CYAN
 	panel.add_theme_stylebox_override("panel", sb)
-	panel.custom_minimum_size = Vector2(680 if not _is_mobile else 580, 0)
+	panel.custom_minimum_size = Vector2(360, 0)
 	center.add_child(panel)
 
 	var outer := VBoxContainer.new()
 	outer.add_theme_constant_override("separation", 10)
 	panel.add_child(outer)
 
-	var title := Label.new()
-	title.text = "DURAKLATILDI"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 19)
-	title.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
-	outer.add_child(title)
+	_pause_title = Label.new()
+	_pause_title.text = "DURAKLATILDI"
+	_pause_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pause_title.add_theme_font_override("font", AvionicsTheme.font_bold())
+	_pause_title.add_theme_font_size_override("font_size", 17)
+	_pause_title.add_theme_color_override("font_color", AvionicsTheme.C_INK)
+	outer.add_child(_pause_title)
 
-	var cols := HBoxContainer.new()
-	cols.add_theme_constant_override("separation", 16)
-	outer.add_child(cols)
+	var sep := ColorRect.new()
+	sep.color = AvionicsTheme.C_BORDER
+	sep.custom_minimum_size = Vector2(0, 1)
+	outer.add_child(sep)
 
-	# Sol sütun: Eylemler
-	var left_vb := VBoxContainer.new()
-	left_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_vb.custom_minimum_size = Vector2(240, 0)
-	left_vb.add_theme_constant_override("separation", 7)
-	cols.add_child(left_vb)
+	_pause_pages.clear()
 
-	var btn_specs := [
-		["▶  Devam Et", func() -> void: _resume_flight(), Color(0.16, 0.34, 0.22, 0.94)],
-		["🗺  Harita & Uçuş Planı", func() -> void: _open_map(), Color(0.10, 0.22, 0.28, 0.95)],
-		["↺  Pistte Yeniden Başlat", func() -> void: _resume_flight(); world.reset_gates(); _spawn_flight(_start_mode), Color(0.26, 0.21, 0.08, 0.95)],
-		["✈  Havada Başlat", func() -> void: _resume_flight(); world.reset_gates(); _spawn_flight(1), Color(0.12, 0.20, 0.28, 0.95)],
-		["⚙  Kontrol & Grafik Ayarları", func() -> void: _open_settings(), Color(0.16, 0.18, 0.22, 0.95)],
-		["●  Telemetri Kayıt Başlat/Durdur", func() -> void: recorder.toggle(str(fm.spec["jsbsim_id"])); _resume_flight(), Color(0.28, 0.12, 0.10, 0.92)],
-		["↻  Güncelle (v%s)" % AppUpdater.CURRENT_NAME, func() -> void: updater.open_and_check(), Color(0.22, 0.18, 0.08, 0.95)],
-		["⌂  Hangar / Ana Menüye Dön", func() -> void: _enter_menu(), Color(0.42, 0.12, 0.12, 0.88)],
-	]
-	for item in btn_specs:
-		var btn := Button.new()
-		btn.text = item[0]
-		btn.custom_minimum_size = Vector2(0, 42)
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_font_size_override("font_size", 13)
-		btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
-		var bsb := StyleBoxFlat.new()
-		bsb.bg_color = item[2]
-		bsb.border_color = Color(0.32, 0.38, 0.44, 0.90)
-		bsb.set_border_width_all(1)
-		btn.add_theme_stylebox_override("normal", bsb)
-		var bsb_h := bsb.duplicate() as StyleBoxFlat
-		bsb_h.bg_color = (item[2] as Color).lightened(0.16)
-		bsb_h.border_color = Color(0.83, 0.69, 0.22, 0.90)
-		btn.add_theme_stylebox_override("hover", bsb_h)
-		btn.add_theme_stylebox_override("pressed", bsb_h)
-		btn.pressed.connect(item[1])
-		left_vb.add_child(btn)
+	# 1) ANA PAUSE SAYFASI (Sade & Temiz)
+	var pg_main := VBoxContainer.new()
+	pg_main.add_theme_constant_override("separation", 8)
+	pg_main.add_child(_make_pause_btn("▶  Devam Et", func() -> void: _resume_flight(), Color("0f3320"), AvionicsTheme.C_ACTIVE, 46))
+	pg_main.add_child(_make_pause_btn("↺  Yeniden Başlat  ▸", func() -> void: _set_pause_page("RESTART"), AvionicsTheme.C_ELEV))
+	pg_main.add_child(_make_pause_btn("⌖  Konum Işınlanma  ▸", func() -> void: _set_pause_page("SPAWN"), AvionicsTheme.C_ELEV))
+	pg_main.add_child(_make_pause_btn("🗺  Harita & Uçuş Planı", func() -> void: _open_map(), Color("102633")))
+	_pause_rec_btn = _make_pause_btn("●  Telemetri Kayıt", func() -> void: recorder.toggle(str(fm.spec["jsbsim_id"])); _resume_flight(), Color("301816"))
+	pg_main.add_child(_pause_rec_btn)
+	pg_main.add_child(_make_pause_btn("⚙  Ayarlar & Sistem  ▸", func() -> void: _set_pause_page("SYSTEM"), AvionicsTheme.C_ELEV))
+	pg_main.add_child(_make_pause_btn("⌂  Ana Menüye Dön", func() -> void: _enter_menu(), Color("3b1518"), Color("7a2c30")))
+	outer.add_child(pg_main)
+	_pause_pages["MAIN"] = pg_main
 
-	# Sağ sütun: Kaydırılabilir Hızlı Konum Işınlanma
-	var right_vb := VBoxContainer.new()
-	right_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_vb.custom_minimum_size = Vector2(280, 0)
-	right_vb.add_theme_constant_override("separation", 6)
-	cols.add_child(right_vb)
+	# 2) YENİDEN BAŞLAT ALT MENÜSÜ
+	var pg_restart := VBoxContainer.new()
+	pg_restart.add_theme_constant_override("separation", 8)
+	pg_restart.add_child(_make_pause_btn("↺  Pistte Yeniden Başlat", func() -> void: _resume_flight(); world.reset_gates(); _spawn_flight(_start_mode), Color("2b2410")))
+	pg_restart.add_child(_make_pause_btn("✈  Havada Yeniden Başlat", func() -> void: _resume_flight(); world.reset_gates(); _spawn_flight(1), Color("102633")))
+	pg_restart.add_child(_make_pause_btn("‹  Geri", func() -> void: _set_pause_page("MAIN"), AvionicsTheme.C_BG))
+	outer.add_child(pg_restart)
+	_pause_pages["RESTART"] = pg_restart
 
-	var rhdr := Label.new()
-	rhdr.text = "HIZLI KONUM IŞINLANMA"
-	rhdr.add_theme_font_size_override("font_size", 11)
-	rhdr.add_theme_color_override("font_color", Color(0.83, 0.69, 0.22))
-	right_vb.add_child(rhdr)
-
+	# 3) KONUM IŞINLANMA ALT MENÜSÜ
+	var pg_spawn := VBoxContainer.new()
+	pg_spawn.add_theme_constant_override("separation", 8)
 	var rscroll := ScrollContainer.new()
-	rscroll.custom_minimum_size = Vector2(0, 290)
+	rscroll.custom_minimum_size = Vector2(380 if not _is_mobile else 340, 250)
 	rscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	right_vb.add_child(rscroll)
-
+	pg_spawn.add_child(rscroll)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 8)
 	grid.add_theme_constant_override("v_separation", 8)
 	rscroll.add_child(grid)
-
 	for i in WorldBuilder.SPAWNS.size():
 		var sp: Dictionary = WorldBuilder.SPAWNS[i]
-		var gb := Button.new()
-		gb.text = str(sp["label"])
-		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		gb.custom_minimum_size = Vector2(130, 44)
-		gb.focus_mode = Control.FOCUS_NONE
-		gb.add_theme_font_size_override("font_size", 11)
 		var is_rwy := str(sp["type"]) == "rwy"
 		var bcol := Color(0.18, 0.16, 0.08, 0.95) if is_rwy else Color(0.10, 0.15, 0.20, 0.95)
-		var gsb := StyleBoxFlat.new()
-		gsb.bg_color = bcol
-		gsb.border_color = Color(0.83, 0.69, 0.22, 0.65) if is_rwy else Color(0.28, 0.56, 0.78, 0.65)
-		gsb.set_border_width_all(1)
-		gb.add_theme_stylebox_override("normal", gsb)
-		var gsb_h := gsb.duplicate() as StyleBoxFlat
-		gsb_h.bg_color = bcol.lightened(0.20)
-		gb.add_theme_stylebox_override("hover", gsb_h)
-		gb.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
+		var bd := Color(0.83, 0.69, 0.22, 0.65) if is_rwy else Color(0.28, 0.56, 0.78, 0.65)
 		var idx := i
-		gb.pressed.connect(func() -> void:
+		var gb := _make_pause_btn(str(sp["label"]), func() -> void:
 			_start_mode = idx
 			_resume_flight()
 			world.reset_gates()
-			_spawn_flight(idx))
+			_spawn_flight(idx), bcol, bd, 42)
+		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gb.add_theme_font_size_override("font_size", 11)
 		grid.add_child(gb)
+	pg_spawn.add_child(_make_pause_btn("‹  Geri", func() -> void: _set_pause_page("MAIN"), AvionicsTheme.C_BG))
+	outer.add_child(pg_spawn)
+	_pause_pages["SPAWN"] = pg_spawn
+
+	# 4) KURALLAR, AYARLAR & SİSTEM ALT MENÜSÜ
+	var pg_sys := VBoxContainer.new()
+	pg_sys.add_theme_constant_override("separation", 8)
+	_btn_rule_dmg = _make_pause_btn("G ile Ölme / Hasar: AÇIK", func() -> void:
+		settings.g_damage_enabled = not settings.g_damage_enabled
+		settings.save_cfg()
+		_apply_settings(), AvionicsTheme.C_ELEV)
+	pg_sys.add_child(_btn_rule_dmg)
+	_btn_rule_blk = _make_pause_btn("G Ekran Karartması: AÇIK", func() -> void:
+		settings.g_blackout_enabled = not settings.g_blackout_enabled
+		settings.save_cfg()
+		_apply_settings(), AvionicsTheme.C_ELEV)
+	pg_sys.add_child(_btn_rule_blk)
+	_btn_rule_fuel = _make_pause_btn("Sınırsız Yakıt: KAPALI", func() -> void:
+		settings.infinite_fuel = not settings.infinite_fuel
+		settings.save_cfg()
+		_apply_settings(), AvionicsTheme.C_ELEV)
+	pg_sys.add_child(_btn_rule_fuel)
+	pg_sys.add_child(_make_pause_btn("⚙  Kontrol, Grafik & Ses", func() -> void: _open_settings(), AvionicsTheme.C_ELEV))
+	pg_sys.add_child(_make_pause_btn("↻  Güncelle (v%s)" % AppUpdater.CURRENT_NAME, func() -> void: updater.open_and_check(), Color("2b2410")))
+	pg_sys.add_child(_make_pause_btn("‹  Geri", func() -> void: _set_pause_page("MAIN"), AvionicsTheme.C_BG))
+	outer.add_child(pg_sys)
+	_pause_pages["SYSTEM"] = pg_sys
+	_refresh_rule_buttons()
+
+	_set_pause_page("MAIN")
 
 
 func _pause_flight() -> void:
@@ -500,6 +566,7 @@ func _pause_flight() -> void:
 	audio.active = false
 	touch.set_active(false)
 	ap_panel.visible = false
+	_set_pause_page("MAIN")
 	pause_layer.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -684,6 +751,9 @@ func _spawn_flight(mode_start: int) -> void:
 		flight_plan.reset_progress()
 	ap.disengage("SILENT")
 	ap.sync_targets_from_aircraft(fm)
+	_time_warp_idx = 0
+	if ap_panel != null:
+		ap_panel.set_time_warp_display(1)
 	_hide_crash_overlay()
 	_look_yaw = 0.0
 	_look_pitch = 0.0
@@ -745,7 +815,10 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 		return
 	if state == State.PAUSE:
 		if ev.keycode == KEY_ESCAPE:
-			_resume_flight()
+			if _pause_page != "MAIN":
+				_set_pause_page("MAIN")
+			else:
+				_resume_flight()
 		elif ev.keycode == KEY_P:
 			_open_map()
 		return
@@ -812,6 +885,12 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 			hud.cycle_hud_color()
 		KEY_M:
 			_mouse_stick = not _mouse_stick
+		KEY_PERIOD:
+			_cycle_time_warp(1)
+		KEY_COMMA:
+			_cycle_time_warp(-1)
+		KEY_BACKSLASH:
+			_cycle_time_warp(0)
 		KEY_I:
 			_invert_pitch = not _invert_pitch
 		KEY_R:
@@ -911,30 +990,49 @@ func _physics_process(dt: float) -> void:
 	var final_p: float = inp["pitch"]
 	if _invert_pitch:
 		final_p = -final_p
-	var ap_out := ap.step(fm, world, flight_plan, dt, final_p, float(inp["roll"]))
-	if bool(ap_out.get("override", false)):
-		fm.in_pitch = clampf(float(ap_out["pitch"]), -1.0, 1.0)
-		fm.in_roll = clampf(float(ap_out["roll"]), -1.0, 1.0)
-		fm.in_yaw = clampf(float(ap_out["yaw"]), -1.0, 1.0)
-		fm.throttle = clampf(float(ap_out["throttle"]), 0.0, 1.0)
-	else:
-		fm.in_pitch = clampf(final_p, -1.0, 1.0)
-		fm.in_roll = clampf(float(inp["roll"]), -1.0, 1.0)
-		fm.in_yaw = clampf(float(inp["yaw"]), -1.0, 1.0)
-	fm.brake_l = clampf(float(inp["brake_l"]), 0.0, 1.0)
-	fm.brake_r = clampf(float(inp["brake_r"]), 0.0, 1.0)
-	fm.airbrake = Input.is_key_pressed(KEY_SPACE) or (_touch_enabled() and touch.brake_hold)
-	fm.boost = (fm.throttle > 0.94)
+	var warp_n := TIME_WARPS[_time_warp_idx]
+	for _ws in warp_n:
+		var ap_out := ap.step(fm, world, flight_plan, dt, final_p, float(inp["roll"]))
+		if bool(ap_out.get("override", false)):
+			fm.in_pitch = clampf(float(ap_out["pitch"]), -1.0, 1.0)
+			fm.in_roll = clampf(float(ap_out["roll"]), -1.0, 1.0)
+			fm.in_yaw = clampf(float(ap_out["yaw"]), -1.0, 1.0)
+			fm.throttle = clampf(float(ap_out["throttle"]), 0.0, 1.0)
+			if ap_out.has("brake"):
+				var ab := clampf(float(ap_out["brake"]), 0.0, 1.0)
+				fm.brake_l = maxf(float(inp["brake_l"]), ab)
+				fm.brake_r = maxf(float(inp["brake_r"]), ab)
+			else:
+				fm.brake_l = clampf(float(inp["brake_l"]), 0.0, 1.0)
+				fm.brake_r = clampf(float(inp["brake_r"]), 0.0, 1.0)
+			if bool(ap_out.get("speedbrake", false)):
+				fm.speedbrake = true
+		else:
+			fm.in_pitch = clampf(final_p, -1.0, 1.0)
+			fm.in_roll = clampf(float(inp["roll"]), -1.0, 1.0)
+			fm.in_yaw = clampf(float(inp["yaw"]), -1.0, 1.0)
+			fm.brake_l = clampf(float(inp["brake_l"]), 0.0, 1.0)
+			fm.brake_r = clampf(float(inp["brake_r"]), 0.0, 1.0)
+		fm.airbrake = Input.is_key_pressed(KEY_SPACE) or (_touch_enabled() and touch.brake_hold)
+		fm.boost = (fm.throttle > 0.94)
 
-	fm.step(dt)
-	if flight_plan.update_progress(fm.pos):
-		audio.play_chime()
-	if not fm.crashed:
-		_flight_time_s += dt
-		_max_g_flight = maxf(_max_g_flight, absf(fm.out_g))
-		_crash_timer = -1.0
-	elif _crash_timer < 0.0 and not (crash_layer != null and crash_layer.visible):
-		_crash_timer = 0.55
+		fm.step(dt)
+		if flight_plan.update_progress(fm.pos):
+			audio.play_chime()
+		if not fm.crashed:
+			_flight_time_s += dt
+			_max_g_flight = maxf(_max_g_flight, absf(fm.out_g))
+			_crash_timer = -1.0
+		elif _crash_timer < 0.0 and not (crash_layer != null and crash_layer.visible):
+			_crash_timer = 0.55
+		# Time Warp güvenlik freni: kaza, stall, yüksek G veya alçak irtifa inişinde 1x'e dön!
+		if _time_warp_idx > 0:
+			var low_air := (not fm.out_on_ground and fm.out_agl < 45.0 and ap.vert_mode != Autopilot.VertMode.FLARE and ap.vert_mode != Autopilot.VertMode.ROLLOUT)
+			if fm.crashed or fm.out_stall or absf(fm.out_g) > 3.5 or low_air:
+				_time_warp_idx = 0
+				if ap_panel != null:
+					ap_panel.set_time_warp_display(1)
+				break
 	recorder.record_step(fm, dt)
 	if fm.out_on_ground and not _prev_on_ground and fm.out_impact > 0.8:
 		_td_shake = clampf(fm.out_impact * 0.08, 0.05, 0.45)

@@ -54,6 +54,9 @@ var flaps_jammed := false
 var airbrake := false
 var boost := false             # WEP / Afterburner talebi
 var fuel_kg := 500.0
+var g_damage_enabled := true
+var g_blackout_enabled := true
+var infinite_fuel := false
 var crashed := false
 var crash_reason := ""
 var wind := Vector3.ZERO
@@ -716,9 +719,12 @@ func step(dt: float) -> void:
 			gear_jammed = true
 
 	# 3) Yakıt tüketimi
-	if not crashed and fuel_kg > 0.0:
-		var burn := (0.045 + throttle * 0.14 + _ab_level * 0.28) if str(spec["engine"]) == "jet" else (0.012 + throttle * 0.065)
-		fuel_kg = maxf(fuel_kg - burn * dt, 0.0)
+	if not crashed:
+		if infinite_fuel:
+			fuel_kg = maxf(float(spec["fuel_max_kg"]), 1.0)
+		elif fuel_kg > 0.0:
+			var burn := (0.045 + throttle * 0.14 + _ab_level * 0.28) if str(spec["engine"]) == "jet" else (0.012 + throttle * 0.065)
+			fuel_kg = maxf(fuel_kg - burn * dt, 0.0)
 
 	# 4) 240 Hz Sub-step RK2 (Midpoint) İntegrasyon (2x @ 120 Hz -> yüksek G ve spin'de kaya gibi stabil!)
 	var sub_n := 2
@@ -772,14 +778,16 @@ func step(dt: float) -> void:
 			vel = Vector3.ZERO
 
 	# 5) Pilot G-LOC (Blackout / Redout) & Yapısal Aşırı Yük
-	if out_g > 5.5:
+	if not g_blackout_enabled:
+		out_gloc = 0.0
+	elif out_g > 5.5:
 		out_gloc = minf(out_gloc + (out_g - 5.2) * 0.12 * dt, 1.0)
 	elif out_g < -2.0:
 		out_gloc = maxf(out_gloc + (out_g + 1.8) * 0.22 * dt, -1.0)
 	else:
 		out_gloc = move_toward(out_gloc, 0.0, 0.35 * dt)
 
-	var over_g := (out_g > float(spec["g_pos_max"]) * 1.25) or (out_g < float(spec["g_neg_max"]) * 1.25)
+	var over_g := g_damage_enabled and ((out_g > float(spec["g_pos_max"]) * 1.25) or (out_g < float(spec["g_neg_max"]) * 1.25))
 	var over_v := out_ias_kt > float(spec["vne_kt"]) * 1.15
 	if (over_g or over_v) and not crashed:
 		_overstress_t += dt

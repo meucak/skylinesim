@@ -587,6 +587,13 @@ func _draw_speed_tape(center: Vector2, h: float, hc: Color) -> void:
 	_hstr(glass_layer, Vector2(bx.position.x + 2, bx.position.y + 20), "%3d" % int(round(spd)), 16, hc, HORIZONTAL_ALIGNMENT_CENTER, bx.size.x - 4)
 	_hstr(glass_layer, Vector2(x_edge - 46, center.y - half_h - 6), "IAS KT", 10, hc)
 
+	# Yüksek irtifada IAS düşük görünür (düşük hava yoğunluğu) -> belirgin TAS & Mach!
+	var alt_ft_chk := fm.pos.y * M_TO_FT
+	if alt_ft_chk > 15000.0 or fm.out_tas_kt > maxf(spd, 1.0) * 1.35:
+		var hy := center.y + half_h + (30.0 if (ap != null and (ap.at_on or ap.vert_mode == Autopilot.VertMode.FLCH)) else 14.0)
+		_hstr(glass_layer, Vector2(x_edge - 68, hy), "TAS %d" % int(round(fm.out_tas_kt)), 11, AvionicsTheme.C_CYAN, HORIZONTAL_ALIGNMENT_RIGHT, 68.0)
+		_hstr(glass_layer, Vector2(x_edge - 68, hy + 14.0), "M %.2f" % fm.out_mach, 10, C_AMBER, HORIZONTAL_ALIGNMENT_RIGHT, 68.0)
+
 
 func _draw_alt_tape(center: Vector2, h: float, hc: Color) -> void:
 	var alt_ft := fm.pos.y * M_TO_FT

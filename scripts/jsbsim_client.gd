@@ -39,6 +39,9 @@ var boost := false
 var wind := Vector3.ZERO
 var crashed := false
 var crash_reason := ""
+var g_damage_enabled := true
+var g_blackout_enabled := true
+var infinite_fuel := false
 
 var trim_elev := 0.0
 var trim_ail := 0.0
@@ -315,6 +318,9 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 		_aero.configure(spec)
 		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
 		_aero.wind = wind
+		_aero.g_damage_enabled = g_damage_enabled
+		_aero.g_blackout_enabled = g_blackout_enabled
+		_aero.infinite_fuel = infinite_fuel
 		var rp := p
 		if start_mode == 0:
 			rp.y = float(th) + 0.08
@@ -345,6 +351,7 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 	if pkt.size() >= 144 and pkt.slice(0, 4).get_string_from_ascii() == "STAT":
 		_apply_stat(pkt)
 		_loaded = true
+		sync_rules()
 	else:
 		push_warning("JSBSim LOAD yaniti alinamadi — bu ucus icin dahili PFM 240Hz devreye alindi!")
 		if _aero == null:
@@ -366,6 +373,15 @@ func apply_takeoff_trim() -> void:
 	trim_elev = 0.04
 	trim_ail = 0.04 if float(spec["prop_dir"]) != 0.0 else 0.0
 	trim_rud = 0.28 if float(spec["prop_dir"]) != 0.0 else 0.0
+
+
+func sync_rules() -> void:
+	if _aero != null:
+		_aero.g_damage_enabled = g_damage_enabled
+		_aero.g_blackout_enabled = g_blackout_enabled
+		_aero.infinite_fuel = infinite_fuel
+	if _started and not _flight_use_pfm and not use_native_pfm:
+		_udp.put_packet(("INF1" if infinite_fuel else "INF0").to_ascii_buffer())
 
 
 func reset_trim() -> void:
@@ -404,6 +420,9 @@ func step(dt: float) -> void:
 	if _flight_use_pfm:
 		_aero.terrain_height = terrain_height
 		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
+		_aero.g_damage_enabled = g_damage_enabled
+		_aero.g_blackout_enabled = g_blackout_enabled
+		_aero.infinite_fuel = infinite_fuel
 		_aero.throttle = throttle
 		_aero.prop_lever = prop_lever
 		_aero.gear_cmd = gear_cmd
@@ -469,7 +488,9 @@ func step(dt: float) -> void:
 		_apply_stat(pkt)
 
 	# G-LOC & yapısal aşırı yük uyarıları
-	if out_g > 5.5:
+	if not g_blackout_enabled:
+		out_gloc = 0.0
+	elif out_g > 5.5:
 		out_gloc = minf(out_gloc + (out_g - 5.2) * 0.12 * dt, 1.0)
 	elif out_g < -2.0:
 		out_gloc = maxf(out_gloc + (out_g + 1.8) * 0.22 * dt, -1.0)
@@ -494,7 +515,8 @@ func step(dt: float) -> void:
 		out_buffet = clampf(maxf(stall_b, maxf(mach_b, g_b)), 0.0, 1.0)
 		out_gear_speed_warn = (bool(spec["retractable_gear"]) and gear_pos > 0.15 and out_ias_kt > float(spec["gear_limit_kt"]))
 		out_flap_speed_warn = (flaps_deg > 5.0 and out_ias_kt > float(spec["flap_limit_kt"]))
-		out_ab_level = clampf((thr_eff - 0.85) / 0.15, 0.0, 1.0) if str(spec["engine"]) == "jet" else 0.0
+		var engine_lit := (out_thrust > 100.0 and out_rpm_norm > 0.05)
+		out_ab_level = clampf((thr_eff - 0.85) / 0.15, 0.0, 1.0) if (str(spec["engine"]) == "jet" and engine_lit) else 0.0
 	out_tw_locked = (in_pitch >= -0.15)
 
 
