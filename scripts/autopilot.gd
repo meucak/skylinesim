@@ -220,14 +220,26 @@ func toggle_autoland(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan = n
 	target_ias_kt = get_vapp_kt(fm.spec)
 	apr_armed = true
 	# Aktif bir rota/yaklaşma planı varsa LNAV'ı KORU (kapalıysa otomatik aç!) — LOC yakalanınca LNAV -> LOC geçer
+	var rwy_sel: Dictionary = ILS_RUNWAYS[ils_idx]
 	var has_route := (plan != null and not plan.waypoints.is_empty() and plan.active_idx < plan.waypoints.size() and not bool(plan.waypoints[plan.active_idx]["passed"]))
+	# Eğer kullanıcı piste çok yakın (< 2.5 km) / geçmişken AUTOLAND bastıysa ve önünde 6NM fix yoksa:
+	# Düz pist üstüne 500 ft dalıp çakılmak yerine güvenli 6NM yaklaşma rotasına çık!
+	if world != null and plan != null:
+		var c_chk := world.ll_to_xz(float(rwy_sel["lon"]), float(rwy_sel["lat"]))
+		var h_chk := deg_to_rad(float(rwy_sel["hdg"]))
+		var fwd_chk := Vector2(sin(h_chk), -cos(h_chk))
+		var thr_chk := c_chk - fwd_chk * float(rwy_sel["thr_back_m"])
+		var along_chk := (Vector2(fm.pos.x, fm.pos.z) - thr_chk).dot(fwd_chk)
+		var cur_wp_name := str(plan.waypoints[plan.active_idx].get("name", "")) if has_route else ""
+		if along_chk > -2500.0 and not cur_wp_name.contains("6NM"):
+			plan.set_direct_approach(world, rwy_sel)
+			has_route = true
 	var keep_lnav := (lat_mode == LatMode.LNAV) or has_route
 	if has_route and lat_mode != LatMode.LOC:
 		lat_mode = LatMode.LNAV
 		if vert_mode not in [VertMode.GS, VertMode.FLARE, VertMode.ROLLOUT]:
 			vert_mode = VertMode.VNAV
 	# Rota yoksa ve pist merkez hattından uzaksa yaklaşma fix'ine HDG ile yönel
-	var rwy_sel: Dictionary = ILS_RUNWAYS[ils_idx]
 	if not keep_lnav and world != null:
 		var c2 := world.ll_to_xz(float(rwy_sel["lon"]), float(rwy_sel["lat"]))
 		var hdg_r := deg_to_rad(float(rwy_sel["hdg"]))
@@ -307,7 +319,7 @@ func get_vapp_kt(spec: Dictionary) -> float:
 		"t6texan2": return 95.0
 		"DHC6": return 75.0
 		"f16": return 150.0
-		"f15": return 148.0
+		"f15": return 165.0
 		"X15": return 195.0
 		"B747": return 145.0
 		"Concorde": return 165.0
@@ -572,6 +584,10 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 		var nav := plan.get_nav_info(fm.pos, fm.out_speed)
 		if bool(nav.get("has_wp", false)):
 			target_alt_ft = clampf(round(float(nav["alt_ft"]) / 100.0) * 100.0, 500.0, 45000.0)
+		# Güvenlik kuralı: GS yakalanmadan önce VNAV asla pist eşiğine (500 ft) dalmasın (en az +1000 ft AGL)!
+		if apr_armed and vert_mode != VertMode.GS:
+			var rwy_msa_ft := (float(ILS_RUNWAYS[ils_idx]["elev_m"]) + 305.0) * M_TO_FT
+			target_alt_ft = maxf(target_alt_ft, ceil(rwy_msa_ft / 100.0) * 100.0)
 	# LOC yakalandıysa ve GS beam'in üstündeysek (ör. yüksekte / WP0 geride kalmışsa),
 	# sabit 2200 ft'de pistin üstünden geçip gitme: GS'i yakalamak için alçal!
 	var force_gs_intercept_vs := 999.0

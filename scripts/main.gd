@@ -759,12 +759,15 @@ func _spawn_flight(mode_start: int) -> void:
 	else:
 		flight_plan.reset_progress()
 	if bool(info["airborne"]) and flight_plan.waypoints.size() >= 2:
-		var w0: Vector2 = flight_plan.waypoints[0]["pos"]
-		var p2 := Vector2(p.x, p.z)
-		var f2 := Vector2(sin(-yaw_r), -cos(-yaw_r))
-		if p2.distance_to(w0) < 8000.0 or (w0 - p2).dot(f2) < 0.0:
-			flight_plan.waypoints[0]["passed"] = true
-			flight_plan.active_idx = 1
+		var w0_name := str(flight_plan.waypoints[0].get("name", ""))
+		# Yaklaşma fix'ini (6NM / 3NM / FIN) asla otomatik atlama!
+		if not w0_name.contains("6NM") and not w0_name.contains("3NM") and not w0_name.contains("FIN"):
+			var w0: Vector2 = flight_plan.waypoints[0]["pos"]
+			var p2 := Vector2(p.x, p.z)
+			var f2 := Vector2(sin(-yaw_r), -cos(-yaw_r))
+			if p2.distance_to(w0) < 8000.0 or (w0 - p2).dot(f2) < 0.0:
+				flight_plan.waypoints[0]["passed"] = true
+				flight_plan.active_idx = 1
 	ap.disengage("SILENT")
 	ap.sync_targets_from_aircraft(fm)
 	_time_warp_idx = 0
