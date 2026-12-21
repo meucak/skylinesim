@@ -411,8 +411,8 @@ func _compute_ils(fm: JSBSimClient, world: WorldBuilder, max_bank: float) -> Dic
 	gs_vs_mps = clampf(gs_vs_mps, -12.0, 3.0)
 	var hdg_diff_rwy := absf(wrapf(hdg - fm.heading_deg(), -180.0, 180.0))
 	return {
-		# Ters yönde (fix'e doğru uzaklaşırken) LOC yakalamasını engelle!
-		"loc_captured": absf(xte_m) < 650.0 and along_m < 200.0 and dist_to_thr < 28000.0 and hdg_diff_rwy < 95.0,
+		# Ters yönde (fix'e doğru uzaklaşırken) veya pistin üstündeyken LOC yakalamasını engelle!
+		"loc_captured": absf(xte_m) < 650.0 and along_m < -1200.0 and dist_to_thr < 28000.0 and hdg_diff_rwy < 95.0,
 		"gs_captured": absf(gs_err_m) < 95.0 and absf(xte_m) < 400.0 and along_m < 100.0 and dist_to_thr < 20000.0 and hdg_diff_rwy < 65.0,
 		"gs_err_m": gs_err_m,
 		"hdg_diff_rwy": hdg_diff_rwy,
@@ -504,7 +504,18 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 	var ils_data := {}
 	if apr_armed:
 		ils_data = _compute_ils(fm, world, _spec_bank_lim)
-		if bool(ils_data["loc_captured"]) and lat_mode != LatMode.LOC:
+		var allow_loc := bool(ils_data["loc_captured"])
+		# LNAV bir 6NM yaklaşma fix'ine gidiyorsa, piste çok yakın/yüksek/hızlıyken LOC'u erken yakalayıp kaçırma!
+		if allow_loc and lat_mode == LatMode.LNAV and plan != null and plan.active_idx < plan.waypoints.size():
+			var awp_name := str(plan.waypoints[plan.active_idx].get("name", ""))
+			if awp_name.contains("6NM"):
+				var along_c := float(ils_data["along_m"])
+				var xte_c := absf(float(ils_data["xte_m"]))
+				var hd_c := float(ils_data["hdg_diff_rwy"])
+				var gse_c := absf(float(ils_data["gs_err_m"]))
+				if not (along_c < -2800.0 and along_c > -11500.0 and xte_c < 400.0 and hd_c < 40.0 and gse_c < 120.0):
+					allow_loc = false
+		if allow_loc and lat_mode != LatMode.LOC:
 			lat_mode = LatMode.LOC
 			_mark_changed()
 		if bool(ils_data["gs_captured"]) and lat_mode == LatMode.LOC and vert_mode != VertMode.GS:
