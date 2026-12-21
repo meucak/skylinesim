@@ -8,6 +8,9 @@ extends Node3D
 ##   - cargo_prop   : DHC-6, C-130 (yüksek görüşlü kargo kokpit, çift yoke, 2/4 gaz kolu)
 ## Yerel koordinat: (0, 0, 0) = pilot göz konumu, -Z = ileri, +Y = yukarı, +X = sağ.
 
+const EYE_CLEARANCE_Y := -0.14
+
+var _body: Node3D
 var cockpit_type := "fighter_jet"
 var stick_pv: Node3D
 var yoke_wheel: Node3D
@@ -120,7 +123,7 @@ func _box(pos: Vector3, sz: Vector3, mat: Material, rot_deg := Vector3.ZERO, par
 	mi.material_override = mat
 	mi.position = pos
 	mi.rotation_degrees = rot_deg
-	(parent if parent != null else self).add_child(mi)
+	(parent if parent != null else _body).add_child(mi)
 	return mi
 
 
@@ -135,14 +138,35 @@ func _cyl(pos: Vector3, r: float, h: float, mat: Material, rot_deg := Vector3.ZE
 	mi.material_override = mat
 	mi.position = pos
 	mi.rotation_degrees = rot_deg
-	(parent if parent != null else self).add_child(mi)
+	(parent if parent != null else _body).add_child(mi)
 	return mi
+
+
+func _make_cockpit_tub(x_center: float, width: float, z_front: float, z_back: float, floor_y: float, wall_top_y: float, dash_bot_y: float) -> void:
+	# Kapalı kokpit küveti: taban, ön alt firewall, yan duvarlar ve arka bölme (aşağıdan yer/gökyüzü görünmez!)
+	var len_z := z_back - z_front
+	var mid_z := (z_front + z_back) * 0.5
+	var wall_h := maxf(wall_top_y - floor_y, 0.25)
+	var fw_h := maxf(dash_bot_y - floor_y, 0.20)
+	var mat_floor := _mk_mat(Color(0.045, 0.050, 0.058), 0.90, 0.08)
+	var mat_wall := _mk_mat(Color(0.075, 0.082, 0.095), 0.82, 0.12)
+	# Taban sacı
+	_box(Vector3(x_center, floor_y - 0.025, mid_z), Vector3(width + 0.16, 0.05, len_z + 0.08), mat_floor)
+	# Ön alt firewall (panel altından burun ucuna kadar)
+	_box(Vector3(x_center, floor_y + fw_h * 0.5, z_front), Vector3(width + 0.16, fw_h + 0.06, 0.05), mat_wall)
+	# Eğimli alt ön kapak (pedalların üstü, diz önü)
+	_box(Vector3(x_center, dash_bot_y + 0.02, z_front + 0.14), Vector3(width + 0.12, 0.04, 0.34), mat_wall)
+	# Sol ve sağ yan duvarlar
+	_box(Vector3(x_center - width * 0.5 - 0.04, floor_y + wall_h * 0.5, mid_z), Vector3(0.08, wall_h, len_z + 0.08), mat_wall)
+	_box(Vector3(x_center + width * 0.5 + 0.04, floor_y + wall_h * 0.5, mid_z), Vector3(0.08, wall_h, len_z + 0.08), mat_wall)
+	# Arka bölme duvarı
+	_box(Vector3(x_center, floor_y + wall_h * 0.55, z_back), Vector3(width + 0.16, wall_h * 1.15, 0.06), mat_wall)
 
 
 func _make_analog_gauge(pos: Vector3, radius: float, label_txt: String, is_attitude := false) -> Node3D:
 	var g := Node3D.new()
 	g.position = pos
-	add_child(g)
+	_body.add_child(g)
 	# Çerçeve + kadran yüzü
 	_cyl(Vector3.ZERO, radius * 1.12, 0.018, _mat_metal, Vector3(90, 0, 0), g, 16)
 	_cyl(Vector3(0, 0, 0.008), radius, 0.008, _mk_mat(Color(0.03, 0.035, 0.042), 0.5, 0.0), Vector3(90, 0, 0), g, 16)
@@ -183,7 +207,7 @@ func _make_mfd_screen(pos: Vector3, sz: Vector2, title_txt: String, mat: Standar
 	lbl.pixel_size = 0.0014
 	lbl.modulate = Color(0.88, 0.96, 0.92)
 	lbl.position = pos + Vector3(0, sz.y * 0.36, 0.008)
-	add_child(lbl)
+	_body.add_child(lbl)
 
 
 func _make_annunciator(pos: Vector3, mat: StandardMaterial3D, txt: String) -> void:
@@ -194,7 +218,7 @@ func _make_annunciator(pos: Vector3, mat: StandardMaterial3D, txt: String) -> vo
 	lbl.pixel_size = 0.0011
 	lbl.modulate = Color(0.95, 0.96, 0.97)
 	lbl.position = pos + Vector3(0, 0.0, 0.008)
-	add_child(lbl)
+	_body.add_child(lbl)
 
 
 func _make_throttle_lever(base_pos: Vector3, count := 1) -> void:
@@ -204,7 +228,7 @@ func _make_throttle_lever(base_pos: Vector3, count := 1) -> void:
 		var ox := (float(i) - float(count - 1) * 0.5) * 0.036
 		var pv := Node3D.new()
 		pv.position = base_pos + Vector3(ox, -0.04, 0.0)
-		add_child(pv)
+		_body.add_child(pv)
 		_box(Vector3(0, 0.075, 0), Vector3(0.010, 0.15, 0.016), _mat_metal, Vector3.ZERO, pv)
 		_cyl(Vector3(0, 0.155, 0), 0.020, 0.046, _mat_dark if i % 2 == 0 else _mat_gold, Vector3(0, 0, 90), pv, 10)
 		throttle_pvs.append(pv)
@@ -214,7 +238,7 @@ func _make_stick(base_pos: Vector3, sidestick := false) -> void:
 	_is_sidestick = sidestick
 	stick_pv = Node3D.new()
 	stick_pv.position = base_pos
-	add_child(stick_pv)
+	_body.add_child(stick_pv)
 	var h := 0.24 if sidestick else 0.36
 	_cyl(Vector3(0, h * 0.5, 0), 0.018, h, _mat_dark, Vector3.ZERO, stick_pv, 10)
 	_box(Vector3(0, h + 0.02, 0), Vector3(0.042, 0.08, 0.048), _mat_dark, Vector3(8, 0, 0), stick_pv)
@@ -224,7 +248,7 @@ func _make_stick(base_pos: Vector3, sidestick := false) -> void:
 func _make_yoke(base_pos: Vector3) -> void:
 	stick_pv = Node3D.new()
 	stick_pv.position = base_pos
-	add_child(stick_pv)
+	_body.add_child(stick_pv)
 	_cyl(Vector3(0, 0, -0.10), 0.022, 0.26, _mat_metal, Vector3(90, 0, 0), stick_pv, 12)
 	yoke_wheel = Node3D.new()
 	yoke_wheel.position = Vector3(0, 0, 0.03)
@@ -250,6 +274,11 @@ func build(spec: Dictionary) -> void:
 	for c in get_children():
 		c.queue_free()
 	throttle_pvs.clear()
+	_body = Node3D.new()
+	_body.name = "cockpit_interior"
+	# Gözü glareshield üstüne yükselt -> burun/pist görüşü tamamen açık!
+	_body.position = Vector3(0.0, EYE_CLEARANCE_Y, 0.0)
+	add_child(_body)
 	_init_mats()
 	cockpit_type = resolve_type(spec)
 	var id := str(spec.get("id", ""))
@@ -297,6 +326,7 @@ func _build_prop_classic(id: String) -> void:
 	_make_throttle_lever(Vector3(-0.32, -0.32, -0.42), 2)
 	_make_pedals(-0.78, -0.46)
 	_make_seat_back(Vector3(0, -0.10, 0.28), false)
+	_make_cockpit_tub(0.0, 1.00, -0.92, 0.44, -0.58, -0.10, -0.22)
 
 
 func _build_fighter_jet(id: String) -> void:
@@ -334,6 +364,7 @@ func _build_fighter_jet(id: String) -> void:
 	_make_throttle_lever(Vector3(-0.34, -0.22, -0.36), eng_n)
 	_make_pedals(-0.76, -0.44)
 	_make_seat_back(Vector3(0, -0.10, 0.26), true)
+	_make_cockpit_tub(0.0, 0.90, -0.90, 0.42, -0.58, -0.09, -0.20)
 
 
 func _build_airliner(id: String) -> void:
@@ -364,6 +395,7 @@ func _build_airliner(id: String) -> void:
 		_make_yoke(Vector3(0.0, -0.26, -0.42))
 	_make_pedals(-0.82, -0.48)
 	_make_seat_back(Vector3(0, -0.10, 0.28), false)
+	_make_cockpit_tub(0.32, 1.94, -0.96, 0.46, -0.60, -0.06, -0.24)
 
 
 func _build_cargo_prop(id: String) -> void:
@@ -386,6 +418,7 @@ func _build_cargo_prop(id: String) -> void:
 	_make_yoke(Vector3(0.0, -0.25, -0.40))
 	_make_pedals(-0.80, -0.48)
 	_make_seat_back(Vector3(0, -0.10, 0.28), false)
+	_make_cockpit_tub(0.28, 1.82, -0.94, 0.46, -0.60, -0.04, -0.22)
 
 
 func update_instruments(fm: JSBSimClient, _dt: float) -> void:
