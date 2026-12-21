@@ -7,8 +7,8 @@ extends CanvasLayer
 ##   3. "İNDİR VE YÜKLE" doğrudan Google Drive APK indirme bağlantısını sistem tarayıcısında /
 ##      Android İndirme Yöneticisinde açar (Android 7–16 FileProvider uyumlu, sıfır crash!).
 
-const CURRENT_CODE := 2
-const CURRENT_NAME := "2.0.0"
+const CURRENT_CODE := 3
+const CURRENT_NAME := "3.0.2"
 
 # Gerçek Google Drive ID'leri (publish_drive.sh ile otomatik güncellenir)
 const DRIVE_FOLDER_URL := "https://drive.google.com/drive/folders/1zcr90E3t6xZNA1iYg3tFj3kgceuucTsL"
