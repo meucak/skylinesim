@@ -205,15 +205,24 @@ func _flatten_rect(x: float, z: float, cx: float, cz: float, hdg_deg: float, hal
 	return lerpf(target_h, cur_h, t)
 
 
+func _airport_pad_bias(x: float, z: float) -> float:
+	# Pist/apron/taksiyolu altındaki arazi meshini kesin olarak aşağı çek -> ASLA yerin altına gömülmez!
+	var b := 0.0
+	b = _flatten_rect(x, z, 0.0, 0.0, LTFJ_HDG, 2400.0, 1200.0, 1600.0, -14.0, b)
+	b = _flatten_rect(x, z, LTBY_POS.x, LTBY_POS.y, 90.0, 2400.0, 1100.0, 1600.0, -14.0, b)
+	b = _flatten_rect(x, z, LTBI_POS.x, LTBI_POS.y, 90.0, 2400.0, 1100.0, 1600.0, -14.0, b)
+	return b
+
+
 func height(x: float, z: float) -> float:
 	var h := _sample_dem_raw(x, z)
 	# Deniz tabanı yumuşatma (su yüzeyi y=0'da parlasın)
 	if h < 0.0:
 		h = maxf(h, -18.0)
 	# 3 gerçek havalimanını düzgün düzleştir (sıfır tümsek, sıfır Z-fighting)
-	h = _flatten_rect(x, z, 0.0, 0.0, LTFJ_HDG, 1750.0, 520.0, 900.0, MAIN_H, h)
-	h = _flatten_rect(x, z, LTBY_POS.x, LTBY_POS.y, 90.0, 1700.0, 380.0, 800.0, LTBY_H, h)
-	h = _flatten_rect(x, z, LTBI_POS.x, LTBI_POS.y, 90.0, 1700.0, 420.0, 800.0, LTBI_H, h)
+	h = _flatten_rect(x, z, 0.0, 0.0, LTFJ_HDG, 1850.0, 620.0, 950.0, MAIN_H, h)
+	h = _flatten_rect(x, z, LTBY_POS.x, LTBY_POS.y, 90.0, 1800.0, 480.0, 900.0, LTBY_H, h)
+	h = _flatten_rect(x, z, LTBI_POS.x, LTBI_POS.y, 90.0, 1800.0, 520.0, 900.0, LTBI_H, h)
 	return h
 
 
@@ -397,7 +406,7 @@ func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, te
 		for i in stride:
 			var tx := float(i) / float(n)
 			var x := lerpf(x0, x1, tx)
-			var h := height(x, z) + y_bias
+			var h := height(x, z) + y_bias + _airport_pad_bias(x, z)
 			verts[j * stride + i] = Vector3(x, h, z)
 			var ll := xz_to_ll(x, z)
 			var u := clampf((ll.x - lon_w) / (lon_e - lon_w), 0.0, 1.0)
@@ -440,18 +449,18 @@ func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, te
 
 
 func _build_base_terrain() -> void:
-	var n := 72 if _quality_tier == 0 else (96 if _quality_tier == 1 else 120)
+	var n := 96 if _quality_tier == 0 else (120 if _quality_tier == 1 else 140)
 	_build_terrain_patch(
 		world_min_x, world_max_x, world_min_z, world_max_z,
 		n, MAP_DIR + "/sat_base.jpg",
-		_lon_w, _lon_e, _lat_n, _lat_s, -0.35, _dem_normal_tex, 1.85
+		_lon_w, _lon_e, _lat_n, _lat_s, -0.55, _dem_normal_tex, 1.85
 	)
 
 
 func _build_patch_overlays() -> void:
 	if not _meta.has("patches"):
 		return
-	var pn_seg := 20 if _quality_tier == 0 else (26 if _quality_tier == 1 else 32)
+	var pn_seg := 32 if _quality_tier == 0 else (40 if _quality_tier == 1 else 48)
 	for p in _meta["patches"]:
 		var pname: String = p["name"]
 		var pw: float = float(p["lon_w"])
@@ -463,7 +472,7 @@ func _build_patch_overlays() -> void:
 		_build_terrain_patch(
 			nw.x, se.x, nw.y, se.y,
 			pn_seg, "%s/sat_%s.jpg" % [MAP_DIR, pname],
-			pw, pe, pn, ps, 0.05, _patch_normal_tex, 0.55
+			pw, pe, pn, ps, 0.02, _patch_normal_tex, 0.55
 		)
 
 
@@ -670,7 +679,8 @@ func _build_airport_ltfj() -> void:
 	root.rotation_degrees = Vector3(0.0, -LTFJ_HDG, 0.0)
 	add_child(root)
 
-	# Ana pist 06L/24R + paralel taksi yolu + büyük apron
+	# Ana pist 06L/24R + sağlam beton taban platformu (arazinin altına ASLA gömülmez!)
+	_add_box_to(root, Vector3(0.0, -9.0, 0.0), Vector3(1350.0, 18.08, 3600.0), Color(0.24, 0.28, 0.22), false, 0.96, 0.0)
 	_add_runway_strip(root, Vector3.ZERO, LTFJ_RWY_W, LTFJ_RWY_LEN, "06L", "24R")
 	_add_box_to(root, Vector3(-165.0, 0.18, 0.0), Vector3(32.0, 0.18, 2860.0), Color(0.19, 0.20, 0.22))
 	for tz in [-1320.0, -680.0, 0.0, 680.0, 1320.0]:
@@ -706,6 +716,7 @@ func _build_airport_ltby() -> void:
 	root.rotation_degrees = Vector3(0.0, -90.0, 0.0)
 	add_child(root)
 
+	_add_box_to(root, Vector3(-120.0, -9.0, 0.0), Vector3(950.0, 18.08, 3500.0), Color(0.30, 0.31, 0.25), false, 0.96, 0.0)
 	_add_runway_strip(root, Vector3.ZERO, ESK_RWY_W, ESK_RWY_LEN, "09", "27")
 	_add_box_to(root, Vector3(-135.0, 0.18, 0.0), Vector3(24.0, 0.18, 2800.0), Color(0.19, 0.20, 0.22))
 	for tz in [-1320.0, 0.0, 1320.0]:
@@ -729,6 +740,7 @@ func _build_airport_ltbi() -> void:
 	root.rotation_degrees = Vector3(0.0, -90.0, 0.0)
 	add_child(root)
 
+	_add_box_to(root, Vector3(120.0, -9.0, 0.0), Vector3(950.0, 18.08, 3500.0), Color(0.30, 0.31, 0.25), false, 0.96, 0.0)
 	_add_runway_strip(root, Vector3.ZERO, ESK_RWY_W, ESK_RWY_LEN, "09", "27")
 	_add_box_to(root, Vector3(145.0, 0.18, 0.0), Vector3(26.0, 0.18, 2860.0), Color(0.19, 0.20, 0.22))
 	for tz in [-1320.0, -520.0, 520.0, 1320.0]:

@@ -340,7 +340,7 @@ class JSBSimBridge:
         heading_deg = float(cfg.get("heading_deg", 0.0))
         self.crashed = False
         self.prev_on_ground = False
-        self.retractable_gear = model in ("p51d", "T38", "t6texan2", "f16", "f15", "X15", "B747", "Concorde", "f104", "A4")
+        self.retractable_gear = model in ("p51d", "T38", "t6texan2", "f16", "f15", "X15", "B747", "Concorde", "f104", "A4", "f22", "A320", "C130", "F4N")
         self.gear_pos_ov = 1.0
         self.flap_cmd_ov = 0.0
         self.flap_pos_ov = 0.0
@@ -357,6 +357,10 @@ class JSBSimBridge:
             "Concorde": 0.0,
             "f104": 45.0,
             "A4": 30.0,
+            "f22": 30.0,
+            "A320": 35.0,
+            "C130": 100.0,
+            "F4N": 40.0,
         }.get(model, 30.0)
         self.flap_transit_s = 1.8
 
@@ -474,6 +478,27 @@ class JSBSimBridge:
                 self._live_trim_p51d(alt_ft, cruise_kt)
             elif self.model == "X15":
                 self._live_trim_x15(alt_ft, cruise_kt)
+            elif self.model in ("f22", "A320", "C130", "F4N"):
+                # Hızlı ve takılmayan boylamsal 1G trim (do_trim(1) f22'de 5s+ kilitlenebiliyor!)
+                self._safe_set("ic/h-sl-ft", alt_ft)
+                self._safe_set("ic/vc-kts", cruise_kt)
+                self._safe_set("ic/alpha-deg", 2.0)
+                self._safe_set("ic/gamma-deg", 0.0)
+                self._safe_set("ic/beta-deg", 0.0)
+                self._safe_set("ic/phi-deg", 0.0)
+                self._safe_set("ic/p-rad_sec", 0.0)
+                self._safe_set("ic/q-rad_sec", 0.0)
+                self._safe_set("ic/r-rad_sec", 0.0)
+                self.fdm.run_ic()
+                if self.retractable_gear:
+                    self._force_gear_pos(0.0)
+                self._start_engines(0.55 if self.model in ("A320", "f22") else 0.65)
+                for _ in range(18):
+                    self._apply_throttle(0.55 if self.model in ("A320", "f22") else 0.65, 1.0)
+                    self.fdm.run()
+                self.base_elev = self._safe_get("fcs/elevator-cmd-norm", 0.0)
+                self.base_ail = 0.0
+                self.base_rud = 0.0
             else:
                 for _ in range(15):
                     self._apply_throttle(0.65, 1.0)

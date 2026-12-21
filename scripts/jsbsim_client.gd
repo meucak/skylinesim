@@ -283,6 +283,10 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 			"Concorde": throttle = 0.62
 			"f104": throttle = 0.65
 			"A4": throttle = 0.45
+			"f22": throttle = 0.48
+			"A320": throttle = 0.55
+			"C130": throttle = 0.68
+			"F4N": throttle = 0.50
 			_: throttle = 0.72
 	prop_lever = 1.0
 	_prev_on_ground = (start_mode == 0)
@@ -324,7 +328,18 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 		_apply_stat(pkt)
 		_loaded = true
 	else:
-		push_error("JSBSim LOAD yaniti alinamadi: " + pkt.get_string_from_utf8())
+		push_warning("JSBSim LOAD yaniti alinamadi — bu ucus icin dahili PFM 240Hz devreye alindi!")
+		_enable_native_pfm()
+		_aero.terrain_height = terrain_height
+		_aero.configure(spec)
+		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
+		_aero.wind = wind
+		var rp := p
+		if start_mode == 0:
+			rp.y = float(th) + 0.08
+		_aero.reset(rp, yaw_rad, start_speed, throttle, start_gear_down)
+		_sync_from_aero()
+		_loaded = true
 
 
 func apply_takeoff_trim() -> void:
