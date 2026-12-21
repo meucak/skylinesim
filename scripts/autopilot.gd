@@ -409,9 +409,13 @@ func _compute_ils(fm: JSBSimClient, world: WorldBuilder, max_bank: float) -> Dic
 	var bank_cmd := _hdg_to_bank(wrapf(want_hdg - fm.heading_deg(), -180.0, 180.0), fm.out_speed, bank_lim)
 	var gs_vs_mps := -fm.out_speed * tan(deg_to_rad(float(rwy["gs_deg"]))) - gs_err_m * 0.18
 	gs_vs_mps = clampf(gs_vs_mps, -12.0, 3.0)
+	var hdg_diff_rwy := absf(wrapf(hdg - fm.heading_deg(), -180.0, 180.0))
 	return {
-		"loc_captured": absf(xte_m) < 650.0 and along_m < 200.0 and dist_to_thr < 28000.0,
-		"gs_captured": absf(gs_err_m) < 95.0 and absf(xte_m) < 400.0 and along_m < 100.0 and dist_to_thr < 20000.0,
+		# Ters yönde (fix'e doğru uzaklaşırken) LOC yakalamasını engelle!
+		"loc_captured": absf(xte_m) < 650.0 and along_m < 200.0 and dist_to_thr < 28000.0 and hdg_diff_rwy < 95.0,
+		"gs_captured": absf(gs_err_m) < 95.0 and absf(xte_m) < 400.0 and along_m < 100.0 and dist_to_thr < 20000.0 and hdg_diff_rwy < 65.0,
+		"gs_err_m": gs_err_m,
+		"hdg_diff_rwy": hdg_diff_rwy,
 		"bank_cmd": bank_cmd,
 		"gs_vs_mps": gs_vs_mps,
 		"dist_to_thr": dist_to_thr,
@@ -557,6 +561,15 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 		var nav := plan.get_nav_info(fm.pos, fm.out_speed)
 		if bool(nav.get("has_wp", false)):
 			target_alt_ft = clampf(round(float(nav["alt_ft"]) / 100.0) * 100.0, 500.0, 45000.0)
+	# LOC yakalandıysa ve GS beam'in üstündeysek (ör. yüksekte / WP0 geride kalmışsa),
+	# sabit 2200 ft'de pistin üstünden geçip gitme: GS'i yakalamak için alçal!
+	var force_gs_intercept_vs := 999.0
+	if apr_armed and lat_mode == LatMode.LOC and vert_mode not in [VertMode.GS, VertMode.FLARE, VertMode.ROLLOUT] and not ils_data.is_empty():
+		var gs_e := float(ils_data.get("gs_err_m", 0.0))
+		var d_thr := float(ils_data.get("dist_to_thr", 99999.0))
+		var hd_d := float(ils_data.get("hdg_diff_rwy", 180.0))
+		if gs_e > 35.0 and d_thr < 20000.0 and float(ils_data.get("along_m", 100.0)) < 0.0 and hd_d < 65.0:
+			force_gs_intercept_vs = clampf(-fm.out_speed * tan(deg_to_rad(3.0)) - gs_e * 0.08, -10.5, -2.5)
 
 	# Yumuşak ALTS (Altitude Capture) kontrolü — VS / FLCH modlarından hedef irtifaya girince ALT'a geç!
 	if alt_armed and (vert_mode == VertMode.VS or vert_mode == VertMode.FLCH):
@@ -568,11 +581,14 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 
 	match vert_mode:
 		VertMode.ALT, VertMode.VNAV:
-			var alt_err_m := (target_alt_ft - alt_ft) * FT_TO_M
-			vs_cmd_mps = clampf(alt_err_m * 0.12, -16.0, 16.0)
-			# Çok yumuşak sönüm
-			if absf(alt_err_m) < 40.0:
-				vs_cmd_mps = alt_err_m * 0.085
+			if force_gs_intercept_vs < 900.0:
+				vs_cmd_mps = force_gs_intercept_vs
+			else:
+				var alt_err_m := (target_alt_ft - alt_ft) * FT_TO_M
+				vs_cmd_mps = clampf(alt_err_m * 0.12, -16.0, 16.0)
+				# Çok yumuşak sönüm
+				if absf(alt_err_m) < 40.0:
+					vs_cmd_mps = alt_err_m * 0.085
 			want_pitch_deg = _vs_to_pitch_deg(fm, vs_cmd_mps, vs_mps)
 		VertMode.VS:
 			vs_cmd_mps = clampf(target_vs_fpm * FPM_TO_MPS, -20.0, 20.0)
