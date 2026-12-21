@@ -20,6 +20,8 @@ var updater := AppUpdater.new()
 var settings := SettingsStore.new()
 var flight_plan := FlightPlan.new()
 var flight_map := FlightMap.new()
+var ap := Autopilot.new()
+var ap_panel := AutopilotPanel.new()
 var settings_layer: CanvasLayer
 var crash_layer: CanvasLayer
 var _crash_lbl_reason: Label
@@ -104,10 +106,16 @@ func _ready() -> void:
 	hud.world = world
 	hud.recorder = recorder
 	hud.flight_plan = flight_plan
+	hud.ap = ap
 	hud.cam = cam
 	hud.visible = false
 	hud.minimap_clicked.connect(_toggle_map)
 	add_child(hud)
+
+	add_child(ap_panel)
+	ap_panel.setup(ap, fm, flight_plan)
+	ap_panel.visible = false
+	ap.disconnected.connect(func(_r: String): audio.play_chime())
 
 	add_child(touch)
 	touch.set_active(false)
@@ -193,6 +201,7 @@ func _open_map() -> void:
 		return
 	if state == State.FLY:
 		touch.set_active(false)
+		ap_panel.visible = false
 		audio.active = false
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	flight_map.open_map()
@@ -201,6 +210,7 @@ func _open_map() -> void:
 func _on_map_closed() -> void:
 	if state == State.FLY and not fm.crashed and not (crash_layer != null and crash_layer.visible):
 		touch.set_active(_touch_enabled())
+		ap_panel.visible = true
 		audio.active = true
 
 
@@ -486,6 +496,7 @@ func _pause_flight() -> void:
 	_dragging = false
 	audio.active = false
 	touch.set_active(false)
+	ap_panel.visible = false
 	pause_layer.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -495,6 +506,7 @@ func _resume_flight() -> void:
 		return
 	state = State.FLY
 	pause_layer.visible = false
+	ap_panel.visible = true
 	touch.set_active(_touch_enabled())
 	audio.active = true
 
@@ -592,6 +604,8 @@ func _enter_menu() -> void:
 	menu.visible = true
 	menu.set_backend_label(fm.backend_name)
 	hud.visible = false
+	ap_panel.visible = false
+	ap.disengage("SILENT")
 	touch.set_active(false)
 	if pause_layer != null:
 		pause_layer.visible = false
@@ -635,6 +649,7 @@ func _on_launch(a_idx: int, s_mode: int, assist: int, w_idx: int, t_idx: int) ->
 	state = State.FLY
 	menu.visible = false
 	hud.visible = true
+	ap_panel.visible = true
 	hud.touch_active = _touch_enabled()
 	touch.set_active(_touch_enabled())
 	if pause_layer != null:
@@ -664,6 +679,8 @@ func _spawn_flight(mode_start: int) -> void:
 		flight_plan.load_preset(world, "ist_esk")
 	else:
 		flight_plan.reset_progress()
+	ap.disengage("SILENT")
+	ap.sync_targets_from_aircraft(fm)
 	_hide_crash_overlay()
 	_look_yaw = 0.0
 	_look_pitch = 0.0
@@ -742,6 +759,9 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 			KEY_E: fm.trim_rud = clampf(fm.trim_rud + 0.05, -1.0, 1.0); return
 			KEY_T: fm.reset_trim(); return
 			KEY_6: fm.apply_takeoff_trim(); return
+			KEY_A: ap.toggle_ap(fm); return
+			KEY_M: ap_panel.toggle_panel(); return
+			KEY_L: ap.set_lat_mode(Autopilot.LatMode.ROL if ap.lat_mode == Autopilot.LatMode.LNAV else Autopilot.LatMode.LNAV, fm); return
 			KEY_ENTER, KEY_KP_ENTER: hud.show_controls = not hud.show_controls; return
 
 	match ev.keycode:
@@ -882,9 +902,16 @@ func _physics_process(dt: float) -> void:
 	var final_p: float = inp["pitch"]
 	if _invert_pitch:
 		final_p = -final_p
-	fm.in_pitch = clampf(final_p, -1.0, 1.0)
-	fm.in_roll = clampf(float(inp["roll"]), -1.0, 1.0)
-	fm.in_yaw = clampf(float(inp["yaw"]), -1.0, 1.0)
+	var ap_out := ap.step(fm, world, flight_plan, dt, final_p, float(inp["roll"]))
+	if bool(ap_out.get("override", false)):
+		fm.in_pitch = clampf(float(ap_out["pitch"]), -1.0, 1.0)
+		fm.in_roll = clampf(float(ap_out["roll"]), -1.0, 1.0)
+		fm.in_yaw = clampf(float(ap_out["yaw"]), -1.0, 1.0)
+		fm.throttle = clampf(float(ap_out["throttle"]), 0.0, 1.0)
+	else:
+		fm.in_pitch = clampf(final_p, -1.0, 1.0)
+		fm.in_roll = clampf(float(inp["roll"]), -1.0, 1.0)
+		fm.in_yaw = clampf(float(inp["yaw"]), -1.0, 1.0)
 	fm.brake_l = clampf(float(inp["brake_l"]), 0.0, 1.0)
 	fm.brake_r = clampf(float(inp["brake_r"]), 0.0, 1.0)
 	fm.airbrake = Input.is_key_pressed(KEY_SPACE) or (_touch_enabled() and touch.brake_hold)
@@ -954,6 +981,7 @@ func _process(dt: float) -> void:
 	hud.cam_name = CAM_NAMES[_cam_mode]
 	hud.touch_active = _touch_enabled()
 	hud.refresh(dt)
+	ap_panel.refresh_live()
 	if _touch_enabled():
 		touch.gear_down = fm.gear_cmd
 		touch.gear_retractable = bool(fm.spec["retractable_gear"])

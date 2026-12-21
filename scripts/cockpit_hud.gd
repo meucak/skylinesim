@@ -21,9 +21,9 @@ const C_SHADOW := Color(0.0, 0.0, 0.0, 0.62)
 const C_AMBER := Color(1.00, 0.70, 0.16, 0.98)
 const C_RED := Color(1.00, 0.24, 0.24, 0.98)
 const HUD_COLORS: Array[Color] = [
-	Color(0.23, 1.00, 0.45, 0.95),  # MIL Fosfat Yeşili
-	Color(1.00, 0.72, 0.18, 0.95),  # Kehribar (bulut/kar)
-	Color(0.22, 0.90, 1.00, 0.95),  # Sivil/Camgöbeği
+	Color("00e054"),  # Garmin / MIL Fosfor Yeşili
+	Color("ffb020"),  # Kehribar
+	Color("00d4ff"),  # Cyan
 ]
 const HUD_COLOR_NAMES: Array[String] = ["YEŞİL", "KEHRİBAR", "CYAN"]
 const DECLUTTER_NAMES: Array[String] = ["FULL", "CLEAN", "OFF"]
@@ -47,6 +47,7 @@ var fm: JSBSimClient
 var world: WorldBuilder
 var recorder: FlightRecorder
 var flight_plan: FlightPlan
+var ap: Autopilot
 var cam: Camera3D
 var _sat_tex: Texture2D
 var cam_mode := 3
@@ -73,7 +74,7 @@ var _fps_shown := 0
 
 
 func _ready() -> void:
-	_font = ThemeDB.fallback_font
+	_font = AvionicsTheme.font_mono_bold()
 	gloc_rect = ColorRect.new()
 	gloc_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	gloc_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -359,9 +360,9 @@ func _draw_meta_bar() -> void:
 			plane_name, mode_s, cam_name, world.gates_passed, world.gates.size(), _fps_shown,
 			DECLUTTER_NAMES[declutter_mode], HUD_COLOR_NAMES[hud_color_idx]
 		]
-	meta_bar.draw_rect(Rect2(Vector2.ZERO, Vector2(maxf(320.0 if touch_active else 460.0, txt.length() * 6.5 + 18.0), 24)), Color(0.02, 0.03, 0.035, 0.52))
+	meta_bar.draw_rect(Rect2(Vector2.ZERO, Vector2(maxf(280.0 if touch_active else 340.0, txt.length() * 6.4 + 18.0), 24)), Color(0.035, 0.047, 0.066, 0.80))
 	meta_bar.draw_rect(Rect2(0, 0, 3, 24), hc)
-	_hstr(meta_bar, Vector2(10, 16), txt, 11, hc)
+	_hstr(meta_bar, Vector2(10, 16), txt, 10, hc)
 
 
 func _draw_rec_badge() -> void:
@@ -516,8 +517,9 @@ func _draw_glass() -> void:
 	# 5) Üst Hareketli HDG Pusula Şeridi + Turn-Rate Barı
 	_draw_heading_tape(Vector2(cc.x, maxf(54.0, cc.y - tape_h * 0.5 - 38.0)), clampf(sz.x * 0.28, 250.0, 360.0), hc)
 
-	# 6) Alt Yay Yatış Açısı (Bank Scale)
+	# 6) Alt Yay Yatış Açısı (Bank Scale) + Flight Director + ILS LOC/GS + WP
 	_draw_bank_scale(cc, minf(tape_h * 0.5 + 24.0, sz.y * 0.43), hc)
+	_draw_fd_and_ils(cc, px_per_deg)
 	_draw_wp_marker_3d()
 	_draw_nav_box(sz)
 
@@ -580,6 +582,13 @@ func _draw_speed_tape(center: Vector2, h: float, hc: Color) -> void:
 	_hline(glass_layer, Vector2(x_edge + 2, center.y), Vector2(x_edge + 2, ty), tr_col, 2.0)
 	_hline(glass_layer, Vector2(x_edge + 2, ty), Vector2(x_edge + 8, ty + (4.0 if trend_px >= 0.0 else -4.0)), tr_col, 1.8)
 
+	# Garmin G1000 Cyan Autopilot Speed Bug
+	if ap != null and (ap.at_on or ap.vert_mode == Autopilot.VertMode.FLCH):
+		var bug_y := clampf(center.y + (spd - ap.target_ias_kt) * px_per_kt, center.y - half_h + 2.0, center.y + half_h - 2.0)
+		var cc_col := AvionicsTheme.C_CYAN
+		glass_layer.draw_rect(Rect2(x_edge - 6, bug_y - 5, 10, 10), cc_col)
+		_hstr(glass_layer, Vector2(x_edge - 50, center.y + half_h + 16), "SPD %03d" % int(round(ap.target_ias_kt)), 10, cc_col)
+
 	# Sabit merkez IAS kutusu
 	var bx := Rect2(x_edge - 56, center.y - 14, 52, 28)
 	glass_layer.draw_rect(bx, C_PANEL)
@@ -617,6 +626,12 @@ func _draw_alt_tape(center: Vector2, h: float, hc: Color) -> void:
 	_hrect_outline(glass_layer, bx, hc, 1.6)
 	_hstr(glass_layer, Vector2(bx.position.x + 2, bx.position.y + 20), "%d" % int(round(alt_ft)), 16, hc, HORIZONTAL_ALIGNMENT_CENTER, bx.size.x - 4)
 	_hstr(glass_layer, Vector2(x_edge + 6, center.y - half_h - 6), "ALT FT", 10, hc)
+
+	# Garmin G1000 Cyan Autopilot Altitude Bug + Üst Hedef Etiketi
+	if ap != null and (ap.engaged or ap.fd_on):
+		var ab_y := clampf(center.y + (alt_ft - ap.target_alt_ft) * px_per_ft, center.y - half_h + 2.0, center.y + half_h - 2.0)
+		glass_layer.draw_rect(Rect2(x_edge - 4, ab_y - 6, 10, 12), AvionicsTheme.C_CYAN)
+		_hstr(glass_layer, Vector2(x_edge + 4, center.y - half_h - 19), "▲ %d" % int(round(ap.target_alt_ft)), 10, AvionicsTheme.C_CYAN)
 
 	# Radar Altimeter (RALT / AGL FT) — 300 ft altında kehribar!
 	var agl_ft := maxf(fm.out_agl * M_TO_FT, 0.0)
@@ -677,18 +692,56 @@ func _draw_heading_tape(center: Vector2, width: float, hc: Color) -> void:
 	if absf(tr_px) > 1.5:
 		_hline(glass_layer, Vector2(center.x, tr_y), Vector2(center.x + tr_px, tr_y), tr_col, 3.0)
 
-	# Uçuş Planı Bearing Bug (pusula üzerinde aktif WP yönü!)
+	# Uçuş Planı Bearing Bug (pusula üzerinde aktif WP yönü — G1000 Magenta!)
 	if flight_plan != null and fm != null:
 		var nav := flight_plan.get_nav_info(fm.pos, fm.out_speed)
 		if bool(nav.get("has_wp", false)):
 			var diff := wrapf(float(nav["brg_deg"]) - hdg, -180.0, 180.0)
 			var bx_wp := center.x + clampf(diff, -32.0, 32.0) * px_per_deg
-			var mc := Color(1.0, 0.36, 0.90, 0.95)
+			var mc := AvionicsTheme.C_MAGENTA
 			glass_layer.draw_colored_polygon(PackedVector2Array([
 				Vector2(bx_wp, center.y - 2),
 				Vector2(bx_wp - 6, center.y - 10),
 				Vector2(bx_wp + 6, center.y - 10),
 			]), mc)
+
+	# Garmin G1000 Cyan Autopilot Heading Bug
+	if ap != null and (ap.engaged or ap.fd_on or ap.lat_mode == Autopilot.LatMode.HDG):
+		var hdiff := wrapf(ap.target_hdg_deg - hdg, -180.0, 180.0)
+		var bx_hdg := center.x + clampf(hdiff, -32.0, 32.0) * px_per_deg
+		glass_layer.draw_rect(Rect2(bx_hdg - 6, center.y - 8, 12, 8), AvionicsTheme.C_CYAN, false, 1.8)
+
+
+func _draw_fd_and_ils(cc: Vector2, px_per_deg: float) -> void:
+	if ap == null or fm == null:
+		return
+	# Flight Director Guidance Crosshair (Magenta — AP kapalıyken elle takip edilebilir!)
+	if ap.fd_on:
+		var dp := (ap.fd_pitch_cmd_deg - rad_to_deg(fm.pitch_angle())) * px_per_deg
+		var dr := (ap.fd_bank_cmd_deg - rad_to_deg(fm.roll_angle())) * 2.2
+		var fx := clampf(cc.x + dr, cc.x - 140.0, cc.x + 140.0)
+		var fy := clampf(cc.y - dp, cc.y - 120.0, cc.y + 120.0)
+		var mc := AvionicsTheme.C_MAGENTA
+		_hline(glass_layer, Vector2(fx - 26, fy), Vector2(fx + 26, fy), mc, 2.2)
+		_hline(glass_layer, Vector2(fx, fy - 22), Vector2(fx, fy + 22), mc, 2.2)
+
+	# ILS Localizer (alt) & Glideslope (sağ) deviation elmasları
+	if ap.apr_armed or ap.lat_mode == Autopilot.LatMode.LOC or ap.vert_mode == Autopilot.VertMode.GS:
+		var loc_y := cc.y + 122.0
+		for d in [-2, -1, 0, 1, 2]:
+			glass_layer.draw_circle(Vector2(cc.x + d * 22.0, loc_y), 3.0 if d != 0 else 4.0, AvionicsTheme.C_ARMED)
+		var lx := cc.x + clampf(-ap.active_loc_dots, -2.2, 2.2) * 22.0
+		glass_layer.draw_colored_polygon(PackedVector2Array([
+			Vector2(lx, loc_y - 7), Vector2(lx + 7, loc_y), Vector2(lx, loc_y + 7), Vector2(lx - 7, loc_y)
+		]), AvionicsTheme.C_MAGENTA)
+
+		var gs_x := cc.x + 165.0
+		for d in [-2, -1, 0, 1, 2]:
+			glass_layer.draw_circle(Vector2(gs_x, cc.y + d * 22.0), 3.0 if d != 0 else 4.0, AvionicsTheme.C_ARMED)
+		var gy := cc.y + clampf(ap.active_gs_dots, -2.2, 2.2) * 22.0
+		glass_layer.draw_colored_polygon(PackedVector2Array([
+			Vector2(gs_x, gy - 7), Vector2(gs_x + 7, gy), Vector2(gs_x, gy + 7), Vector2(gs_x - 7, gy)
+		]), AvionicsTheme.C_MAGENTA)
 
 
 func _draw_wp_marker_3d() -> void:
@@ -870,6 +923,7 @@ func _draw_keysheet() -> void:
 		["0 (SIFIR)", "Kara Kutu Telemetri Kaydı Başlat / Durdur (CSV)"],
 		["F1 – F5  /  C", "Kamera (Kokpit FPV · Orbit · Flyby · Takip · Burun)"],
 		["P  ·  HOME", "Uydu Harita & Uçuş Planı  ·  Kokpit Bakış Ortala"],
+		["ALT+A  ·  ALT+M", "Otopilot Aç/Kapat (AP)  ·  MCP Panel Göster/Gizle"],
 		["M · H · N · R/T/L", "Fare Lövye · Sim/Assist · Hava · LTFJ / Havada / LTBY"],
 	]
 	for i in rows.size():

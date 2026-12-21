@@ -7,16 +7,16 @@ extends CanvasLayer
 
 signal closed
 
-const C_PANEL := Color("0b0d11f2")
-const C_ELEV := Color("171b22")
-const C_BORDER := Color("28303c")
-const C_GOLD := Color("d4af37")
-const C_CYAN := Color("38e0ff")
-const C_MAGENTA := Color("ff5ce6")
-const C_GREEN := Color("3bff73")
-const C_INK := Color("f2f4f7")
-const C_MUTED := Color("8e96a4")
-const C_VOID := Color("060708")
+const C_PANEL := Color(0.035, 0.047, 0.066, 0.94)
+const C_ELEV := Color("19202b")
+const C_BORDER := Color("2a3444")
+const C_GOLD := Color("00d4ff")       # G1000 Cyan (eski altın kalktı)
+const C_CYAN := Color("00d4ff")
+const C_MAGENTA := Color("ff2ef0")    # G1000 GPS Magenta
+const C_GREEN := Color("00e054")      # G1000 Active Green
+const C_INK := Color("f0f4f8")
+const C_MUTED := Color("8896ab")
+const C_VOID := Color("0a0d12")
 
 var world: WorldBuilder
 var fm: JSBSimClient
@@ -44,7 +44,7 @@ var _font: Font
 func _ready() -> void:
 	layer = 28
 	visible = false
-	_font = ThemeDB.fallback_font
+	_font = AvionicsTheme.font_mono_bold()
 	_load_textures()
 	_build_ui()
 
