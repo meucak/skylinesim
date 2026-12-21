@@ -136,6 +136,7 @@ func _mk_btn(txt: String, cb: Callable, border := C_BORDER, fg := C_INK, bg := C
 	var b := Button.new()
 	b.text = txt
 	b.custom_minimum_size = Vector2(min_w, 40)
+	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 11)
 	b.add_theme_stylebox_override("normal", _box(bg, border, 1, 2, 8, 5))
 	b.add_theme_stylebox_override("hover", _box(bg.lightened(0.16), C_GOLD, 1, 2, 8, 5))

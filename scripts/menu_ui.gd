@@ -109,7 +109,7 @@ func _build_ui() -> void:
 	th.add_child(sp)
 
 	var hint := Label.new()
-	hint.text = "F1 Kokpit · Z Autopilot · P Harita · W/S/A/D Uçuş"
+	hint.text = "F1 Kokpit · Alt+A Autopilot · Alt+M MCP · P Harita · 0 Kayıt"
 	hint.add_theme_font_override("font", AvionicsTheme.font_mono())
 	hint.add_theme_font_size_override("font_size", 10)
 	hint.add_theme_color_override("font_color", AvionicsTheme.C_MUTED)
@@ -239,6 +239,7 @@ func _build_ui() -> void:
 
 	_opt_start = OptionButton.new()
 	_opt_start.custom_minimum_size = Vector2(205, 40)
+	_opt_start.focus_mode = Control.FOCUS_NONE
 	_opt_start.add_theme_font_override("font", AvionicsTheme.font_mono())
 	_opt_start.add_theme_font_size_override("font_size", 11)
 	_opt_start.add_theme_stylebox_override("normal", AvionicsTheme.box(AvionicsTheme.C_ELEV, AvionicsTheme.C_CYAN, 1, 3, 10, 5))
@@ -293,6 +294,7 @@ func _rebuild_fleet_list() -> void:
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.custom_minimum_size = Vector2(0, 42)
+		btn.focus_mode = Control.FOCUS_NONE
 		btn.clip_text = true
 		btn.add_theme_font_override("font", AvionicsTheme.font_bold())
 		btn.add_theme_font_size_override("font_size", 12)

@@ -53,13 +53,14 @@ func _run() -> void:
 	rig.queue_free()
 
 	# 4) SettingsStore kaydet/yükle/sıfırla + TouchControls boyut ölçekleme + sol el modu
-	var cfg := SettingsStore.new()
+	var tmp_cfg := "user://test_settings_tmp.cfg"
+	var cfg := SettingsStore.new(tmp_cfg)
 	cfg.stick_scale = 1.45
 	cfg.ui_scale = 1.25
 	cfg.left_handed = true
 	cfg.floating_stick = true
 	cfg.save_cfg()
-	var cfg2 := SettingsStore.new()
+	var cfg2 := SettingsStore.new(tmp_cfg)
 	ok("SettingsStore persist", absf(cfg2.stick_scale - 1.45) < 0.01 and cfg2.left_handed and cfg2.floating_stick)
 
 	var tc := TouchControls.new()
@@ -75,7 +76,8 @@ func _run() -> void:
 	tc.apply_settings(cfg2)
 	var r_big := tc._stick_rad
 	ok("TouchControls resize & left-handed", r_big > r_small * 1.6 and tc.left_handed and tc._stick_rest_center.x < tc._thr_rect.position.x, "small=%.0f big=%.0f" % [r_small, r_big])
-	cfg.reset_defaults()
+	if FileAccess.file_exists(tmp_cfg):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_cfg))
 	tc.queue_free()
 
 	# 5) Gerçek ses motoru + kokpit alçak-geçiren filtre

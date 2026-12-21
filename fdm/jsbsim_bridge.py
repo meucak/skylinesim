@@ -200,7 +200,12 @@ class JSBSimBridge:
             elif self.model == "DHC6":
                 self.rpm_min, self.rpm_max = 800.0, 2200.0
             elif self.model == "C130":
-                self.rpm_min, self.rpm_max = 700.0, 1020.0
+                if self._has_prop("propulsion/engine[0]/n2"):
+                    self.is_jet = True
+                    self.rpm_prop = "propulsion/engine[0]/n2"
+                    self.rpm_min, self.rpm_max = 60.0, 100.0
+                else:
+                    self.rpm_min, self.rpm_max = 700.0, 1020.0
             else:
                 self.rpm_min, self.rpm_max = 600.0, 2700.0
 
@@ -369,6 +374,9 @@ class JSBSimBridge:
         try:
             self.fdm = jsbsim.FGFDMExec(self.root_dir)
             self.fdm.set_debug_level(0)
+            override_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "overrides")
+            if os.path.isfile(os.path.join(override_root, model, f"{model}.xml")):
+                self.fdm.set_aircraft_path(override_root)
             self.fdm.set_dt(SIM_DT)
             if not self.fdm.load_model(model):
                 raise RuntimeError(f"Failed to load JSBSim model: {model}")
@@ -478,27 +486,26 @@ class JSBSimBridge:
                 self._live_trim_p51d(alt_ft, cruise_kt)
             elif self.model == "X15":
                 self._live_trim_x15(alt_ft, cruise_kt)
-            elif self.model in ("f22", "A320", "C130", "F4N"):
-                # Hızlı ve takılmayan boylamsal 1G trim (do_trim(1) f22'de 5s+ kilitlenebiliyor!)
+            elif self.model in ("f22", "A320", "C130", "F4N", "DHC6"):
+                # Hızlı ve tam 1.00G boylamsal trim (tLongitudinal: 9-83 ms)
+                for _ in range(15):
+                    self._apply_throttle(0.60, 1.0)
+                    self.fdm.run()
                 self._safe_set("ic/h-sl-ft", alt_ft)
                 self._safe_set("ic/vc-kts", cruise_kt)
-                self._safe_set("ic/alpha-deg", 2.0)
                 self._safe_set("ic/gamma-deg", 0.0)
                 self._safe_set("ic/beta-deg", 0.0)
                 self._safe_set("ic/phi-deg", 0.0)
-                self._safe_set("ic/p-rad_sec", 0.0)
-                self._safe_set("ic/q-rad_sec", 0.0)
-                self._safe_set("ic/r-rad_sec", 0.0)
-                self.fdm.run_ic()
-                if self.retractable_gear:
-                    self._force_gear_pos(0.0)
-                self._start_engines(0.55 if self.model in ("A320", "f22") else 0.65)
-                for _ in range(18):
-                    self._apply_throttle(0.55 if self.model in ("A320", "f22") else 0.65, 1.0)
-                    self.fdm.run()
+                try:
+                    self.fdm.do_trim(0)  # tLongitudinal
+                except Exception:
+                    pass
                 self.base_elev = self._safe_get("fcs/elevator-cmd-norm", 0.0)
-                self.base_ail = 0.0
-                self.base_rud = 0.0
+                self.base_ail = self._safe_get("fcs/aileron-cmd-norm", 0.0)
+                self.base_rud = self._safe_get("fcs/rudder-cmd-norm", 0.0)
+                self.base_pitch_trim = self._safe_get("fcs/pitch-trim-cmd-norm", 0.0)
+                self.base_roll_trim = self._safe_get("fcs/roll-trim-cmd-norm", 0.0)
+                self.base_yaw_trim = self._safe_get("fcs/yaw-trim-cmd-norm", 0.0)
             else:
                 for _ in range(15):
                     self._apply_throttle(0.65, 1.0)

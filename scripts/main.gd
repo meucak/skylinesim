@@ -304,6 +304,7 @@ func _build_crash_overlay() -> void:
 		var b := Button.new()
 		b.text = txt
 		b.custom_minimum_size = Vector2(0, 50)
+		b.focus_mode = Control.FOCUS_NONE
 		b.add_theme_font_size_override("font_size", 14)
 		var bsb := StyleBoxFlat.new()
 		bsb.bg_color = bg_c
@@ -422,6 +423,7 @@ func _build_pause_menu() -> void:
 		var btn := Button.new()
 		btn.text = item[0]
 		btn.custom_minimum_size = Vector2(0, 42)
+		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_font_size_override("font_size", 13)
 		btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
 		var bsb := StyleBoxFlat.new()
@@ -468,6 +470,7 @@ func _build_pause_menu() -> void:
 		gb.text = str(sp["label"])
 		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		gb.custom_minimum_size = Vector2(130, 44)
+		gb.focus_mode = Control.FOCUS_NONE
 		gb.add_theme_font_size_override("font_size", 11)
 		var is_rwy := str(sp["type"]) == "rwy"
 		var bcol := Color(0.18, 0.16, 0.08, 0.95) if is_rwy else Color(0.10, 0.15, 0.20, 0.95)
@@ -631,17 +634,17 @@ func _on_launch(a_idx: int, s_mode: int, assist: int, w_idx: int, t_idx: int) ->
 	rig.load_aircraft(spec)
 	hud.plane_name = str(spec["name"])
 	var aid := str(spec["id"])
-	var ap := str(spec.get("audio_profile", ""))
-	if ap == "":
+	var audio_prof := str(spec.get("audio_profile", ""))
+	if audio_prof == "":
 		if aid in ["cargo_twin", "c130_hercules"]:
-			ap = "turboprop"
+			audio_prof = "turboprop"
 		elif aid in ["b747_jumbo", "concorde_sst", "airbus_a320"]:
-			ap = "airliner_jet"
+			audio_prof = "airliner_jet"
 		elif str(spec["engine"]) == "jet":
-			ap = "fighter_jet"
+			audio_prof = "fighter_jet"
 		else:
-			ap = "piston"
-	audio.set_profile(ap)
+			audio_prof = "piston"
+	audio.set_profile(audio_prof)
 	audio.set_master_volume(settings.master_volume)
 	audio.active = true
 	_orbit_dist = float(spec["cam_dist"])
@@ -704,6 +707,8 @@ func _key(k: Key) -> float:
 
 func _input(ev: InputEvent) -> void:
 	if state == State.MENU:
+		if (settings_layer != null and settings_layer.visible) or (updater != null and updater.visible):
+			return
 		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
 			_hangar_dragging = ev.pressed
 		elif ev is InputEventMouseMotion and _hangar_dragging:
@@ -748,12 +753,12 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 		return
 	var alt := Input.is_key_pressed(KEY_ALT)
 
-	# Alt + WASD / Ok / QE: 3-Eksen Trim (Ctrl artık Throttle Down!)
+	# Alt + Ok / WS / QE: 3-Eksen Trim · Alt+A/M/L: Otopilot (Ctrl artık Throttle Down!)
 	if alt:
 		match ev.keycode:
 			KEY_UP, KEY_W: fm.trim_elev = clampf(fm.trim_elev - 0.05, -1.0, 1.0); return
 			KEY_DOWN, KEY_S: fm.trim_elev = clampf(fm.trim_elev + 0.05, -1.0, 1.0); return
-			KEY_LEFT, KEY_A: fm.trim_ail = clampf(fm.trim_ail - 0.05, -1.0, 1.0); return
+			KEY_LEFT: fm.trim_ail = clampf(fm.trim_ail - 0.05, -1.0, 1.0); return
 			KEY_RIGHT, KEY_D: fm.trim_ail = clampf(fm.trim_ail + 0.05, -1.0, 1.0); return
 			KEY_Q: fm.trim_rud = clampf(fm.trim_rud - 0.05, -1.0, 1.0); return
 			KEY_E: fm.trim_rud = clampf(fm.trim_rud + 0.05, -1.0, 1.0); return
@@ -763,6 +768,10 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 			KEY_M: ap_panel.toggle_panel(); return
 			KEY_L: ap.set_lat_mode(Autopilot.LatMode.ROL if ap.lat_mode == Autopilot.LatMode.LNAV else Autopilot.LatMode.LNAV, fm); return
 			KEY_ENTER, KEY_KP_ENTER: hud.show_controls = not hud.show_controls; return
+
+	if ev.keycode == KEY_0 or ev.keycode == KEY_KP_0 or ev.physical_keycode == KEY_0:
+		recorder.toggle(str(fm.spec["jsbsim_id"]))
+		return
 
 	match ev.keycode:
 		KEY_ESCAPE: _pause_flight()
@@ -980,6 +989,7 @@ func _process(dt: float) -> void:
 	hud.cam_mode = _cam_mode
 	hud.cam_name = CAM_NAMES[_cam_mode]
 	hud.touch_active = _touch_enabled()
+	hud.mcp_open = ap_panel.panel_open
 	hud.refresh(dt)
 	ap_panel.refresh_live()
 	if _touch_enabled():

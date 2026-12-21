@@ -6,7 +6,7 @@ extends CanvasLayer
 var ap: Autopilot
 var fm: JSBSimClient
 var plan: FlightPlan
-var panel_open := true
+var panel_open := false
 
 var _fma: Control
 var _mcp_wrap: PanelContainer
@@ -51,11 +51,16 @@ func toggle_panel() -> void:
 
 
 func _build_fma() -> void:
-	# Garmin G1000 / Airbus FMA — ekranın en üst ortasında tek ince şerit
+	# Garmin G1000 / Airbus FMA — ekranın en üst ortasında tek ince şerit (460x32)
 	_fma = Control.new()
-	_fma.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_fma.position = Vector2(-280, 6)
-	_fma.size = Vector2(560, 34)
+	_fma.anchor_left = 0.5
+	_fma.anchor_right = 0.5
+	_fma.anchor_top = 0.0
+	_fma.anchor_bottom = 0.0
+	_fma.offset_left = -230.0
+	_fma.offset_right = 230.0
+	_fma.offset_top = 6.0
+	_fma.offset_bottom = 38.0
 	_fma.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fma.draw.connect(_draw_fma)
 	add_child(_fma)
@@ -77,17 +82,20 @@ func _build_mcp() -> void:
 	var outer_vb := VBoxContainer.new()
 	outer_vb.add_theme_constant_override("separation", 3)
 	outer_vb.alignment = BoxContainer.ALIGNMENT_END
+	outer_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.add_child(outer_vb)
 
 	# Üst küçük açma/kapama sekmesi
 	var tab_hb := HBoxContainer.new()
 	tab_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	tab_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	outer_vb.add_child(tab_hb)
-	_btn_toggle = AvionicsTheme.make_button("MCP ▾", AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER, AvionicsTheme.C_MUTED, Vector2(84, 22), 10, true)
+	_btn_toggle = AvionicsTheme.make_button("MCP ▾" if panel_open else "MCP ▴", AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER, AvionicsTheme.C_MUTED, Vector2(84, 22), 10, true)
 	_btn_toggle.pressed.connect(toggle_panel)
 	tab_hb.add_child(_btn_toggle)
 
 	_mcp_wrap = PanelContainer.new()
+	_mcp_wrap.visible = panel_open
 	_mcp_wrap.add_theme_stylebox_override("panel", AvionicsTheme.box(AvionicsTheme.C_BAR, AvionicsTheme.C_BORDER_HI, 1, 4, 10, 8))
 	outer_vb.add_child(_mcp_wrap)
 
@@ -300,42 +308,42 @@ func _draw_fma() -> void:
 	var sz := _fma.size
 	_fma.draw_rect(Rect2(Vector2.ZERO, sz), AvionicsTheme.C_BAR)
 	_fma.draw_rect(Rect2(Vector2.ZERO, sz), AvionicsTheme.C_BORDER_HI, false, 1.0)
-	# 4 Sütun ayıracı: [ A/T ] | [ LAT ] | [ AP / FD ] | [ VERT ]
-	for x in [120.0, 250.0, 390.0]:
+	# 4 Sütun ayıracı: [ A/T 100 ] | [ LAT 110 ] | [ AP / FD 120 ] | [ VERT 130 ] (460px)
+	for x in [100.0, 210.0, 330.0]:
 		_fma.draw_line(Vector2(x, 4), Vector2(x, sz.y - 4), AvionicsTheme.C_BORDER, 1.0)
 
 	var flash_box := (ap.last_flash_t > 0.0 and fmod(ap.last_flash_t, 0.5) > 0.25)
 
 	# 1) A/T Sütunu
 	if ap.at_on:
-		_fma.draw_string(fm_font, Vector2(0, 21), "SPD %d" % int(round(ap.target_ias_kt)), HORIZONTAL_ALIGNMENT_CENTER, 120, 12, AvionicsTheme.C_ACTIVE)
+		_fma.draw_string(fm_font, Vector2(0, 20), "SPD %d" % int(round(ap.target_ias_kt)), HORIZONTAL_ALIGNMENT_CENTER, 100, 11, AvionicsTheme.C_ACTIVE)
 	else:
-		_fma.draw_string(fm_font, Vector2(0, 21), "A/T OFF", HORIZONTAL_ALIGNMENT_CENTER, 120, 10, AvionicsTheme.C_MUTED)
+		_fma.draw_string(fm_font, Vector2(0, 20), "A/T OFF", HORIZONTAL_ALIGNMENT_CENTER, 100, 10, AvionicsTheme.C_MUTED)
 
 	# 2) Yatay (LAT) Sütunu
 	var lat_txt := ap.lat_label()
 	var lat_col := AvionicsTheme.C_ACTIVE if ap.engaged or ap.fd_on else AvionicsTheme.C_MUTED
 	if ap.lat_mode == Autopilot.LatMode.LNAV:
 		lat_col = AvionicsTheme.C_MAGENTA if ap.engaged else AvionicsTheme.C_ARMED
-	_fma.draw_string(fm_font, Vector2(120, 19), lat_txt, HORIZONTAL_ALIGNMENT_CENTER, 130, 12, lat_col)
+	_fma.draw_string(fm_font, Vector2(100, 18), lat_txt, HORIZONTAL_ALIGNMENT_CENTER, 110, 12, lat_col)
 	if ap.apr_armed and ap.lat_mode != Autopilot.LatMode.LOC:
-		_fma.draw_string(fm_font, Vector2(120, 30), "LOC", HORIZONTAL_ALIGNMENT_CENTER, 130, 9, AvionicsTheme.C_ARMED)
+		_fma.draw_string(fm_font, Vector2(100, 29), "LOC", HORIZONTAL_ALIGNMENT_CENTER, 110, 9, AvionicsTheme.C_ARMED)
 	if flash_box and ap.engaged:
-		_fma.draw_rect(Rect2(124, 3, 122, 20), AvionicsTheme.C_ACTIVE, false, 1.2)
+		_fma.draw_rect(Rect2(104, 3, 102, 19), AvionicsTheme.C_ACTIVE, false, 1.2)
 
 	# 3) Master AP / FD / DISC
 	if ap.disconnect_warn_t > 0.0:
 		var blink := fmod(ap.disconnect_warn_t, 0.35) > 0.14
 		if blink:
-			_fma.draw_rect(Rect2(252, 2, 136, sz.y - 4), AvionicsTheme.C_RED)
-		_fma.draw_string(fm_font, Vector2(250, 22), "AP DISC!", HORIZONTAL_ALIGNMENT_CENTER, 140, 13, AvionicsTheme.C_INK if blink else AvionicsTheme.C_RED)
+			_fma.draw_rect(Rect2(212, 2, 116, sz.y - 4), AvionicsTheme.C_RED)
+		_fma.draw_string(fm_font, Vector2(210, 21), "AP DISC!", HORIZONTAL_ALIGNMENT_CENTER, 120, 12, AvionicsTheme.C_INK if blink else AvionicsTheme.C_RED)
 	elif ap.engaged:
-		_fma.draw_string(fm_font, Vector2(250, 19), "AP  FD", HORIZONTAL_ALIGNMENT_CENTER, 140, 13, AvionicsTheme.C_ACTIVE)
-		_fma.draw_string(fm_font, Vector2(250, 31), "YD ON", HORIZONTAL_ALIGNMENT_CENTER, 140, 9, AvionicsTheme.C_ACTIVE)
+		_fma.draw_string(fm_font, Vector2(210, 18), "AP  FD", HORIZONTAL_ALIGNMENT_CENTER, 120, 12, AvionicsTheme.C_ACTIVE)
+		_fma.draw_string(fm_font, Vector2(210, 29), "YD ON", HORIZONTAL_ALIGNMENT_CENTER, 120, 9, AvionicsTheme.C_ACTIVE)
 	elif ap.fd_on:
-		_fma.draw_string(fm_font, Vector2(250, 21), "FD", HORIZONTAL_ALIGNMENT_CENTER, 140, 13, AvionicsTheme.C_ACTIVE)
+		_fma.draw_string(fm_font, Vector2(210, 20), "FD", HORIZONTAL_ALIGNMENT_CENTER, 120, 12, AvionicsTheme.C_ACTIVE)
 	else:
-		_fma.draw_string(fm_font, Vector2(250, 21), "MANUAL", HORIZONTAL_ALIGNMENT_CENTER, 140, 11, AvionicsTheme.C_MUTED)
+		_fma.draw_string(fm_font, Vector2(210, 20), "MANUAL", HORIZONTAL_ALIGNMENT_CENTER, 120, 10, AvionicsTheme.C_MUTED)
 
 	# 4) Dikey (VERT) Sütunu
 	var v_txt := ap.vert_label()
@@ -346,13 +354,13 @@ func _draw_fma() -> void:
 	var v_col := AvionicsTheme.C_ACTIVE if ap.engaged or ap.fd_on else AvionicsTheme.C_MUTED
 	if ap.vert_mode == Autopilot.VertMode.VNAV:
 		v_col = AvionicsTheme.C_MAGENTA if ap.engaged else AvionicsTheme.C_ARMED
-	_fma.draw_string(fm_font, Vector2(390, 19), v_txt, HORIZONTAL_ALIGNMENT_CENTER, 170, 12, v_col)
+	_fma.draw_string(fm_font, Vector2(330, 18), v_txt, HORIZONTAL_ALIGNMENT_CENTER, 130, 11, v_col)
 	var arm_s := ""
 	if ap.apr_armed and ap.vert_mode != Autopilot.VertMode.GS:
 		arm_s = "GS"
 	elif ap.alt_armed:
 		arm_s = "ALTS %d" % int(round(ap.target_alt_ft))
 	if arm_s != "":
-		_fma.draw_string(fm_font, Vector2(390, 30), arm_s, HORIZONTAL_ALIGNMENT_CENTER, 170, 9, AvionicsTheme.C_ARMED)
+		_fma.draw_string(fm_font, Vector2(330, 29), arm_s, HORIZONTAL_ALIGNMENT_CENTER, 130, 9, AvionicsTheme.C_ARMED)
 	if flash_box and ap.engaged:
-		_fma.draw_rect(Rect2(394, 3, 162, 20), AvionicsTheme.C_ACTIVE, false, 1.2)
+		_fma.draw_rect(Rect2(334, 3, 122, 19), AvionicsTheme.C_ACTIVE, false, 1.2)

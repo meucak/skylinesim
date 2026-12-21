@@ -15,7 +15,24 @@ var status_timer := 0.0
 var _file: FileAccess
 var _accum := 0.0
 const SAMPLE_DT := 1.0 / 60.0
-const MAX_LOG_FILES := 10
+const MAX_LOG_FILES := 100
+
+
+func _resolve_log_dir() -> String:
+	if OS.get_name() == "Android" or OS.get_name() == "iOS" or OS.has_feature("mobile"):
+		var mob := ProjectSettings.globalize_path("user://logs")
+		DirAccess.make_dir_recursive_absolute(mob)
+		return mob
+	if OS.has_feature("standalone"):
+		var exe_logs := OS.get_executable_path().get_base_dir().path_join("logs")
+		if DirAccess.make_dir_recursive_absolute(exe_logs) == OK:
+			return exe_logs
+		var fb := ProjectSettings.globalize_path("user://logs")
+		DirAccess.make_dir_recursive_absolute(fb)
+		return fb
+	var dev_logs := ProjectSettings.globalize_path("res://logs")
+	DirAccess.make_dir_recursive_absolute(dev_logs)
+	return dev_logs
 
 
 func _prune_old_logs(dir_abs: String) -> void:
@@ -47,8 +64,7 @@ func toggle(model_id: String) -> bool:
 func start(model_id: String) -> void:
 	if recording:
 		return
-	var dir_abs := ProjectSettings.globalize_path("user://logs" if (OS.get_name() == "Android" or OS.get_name() == "iOS" or OS.has_feature("mobile")) else "res://logs")
-	DirAccess.make_dir_recursive_absolute(dir_abs)
+	var dir_abs := _resolve_log_dir()
 	var gdi := dir_abs.path_join(".gdignore")
 	if not FileAccess.file_exists(gdi):
 		var gf := FileAccess.open(gdi, FileAccess.WRITE)
@@ -68,8 +84,8 @@ func start(model_id: String) -> void:
 	elapsed_s = 0.0
 	sample_count = 0
 	_accum = SAMPLE_DT  # ilk örneği hemen yaz
-	last_status = ""
-	status_timer = 0.0
+	last_status = "● KAYIT BAŞLADI (%s) · [0] DURDUR" % fname
+	status_timer = 2.5
 
 
 func stop() -> void:

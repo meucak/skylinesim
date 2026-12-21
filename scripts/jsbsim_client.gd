@@ -85,6 +85,7 @@ var rad_open := 0.5
 var _udp := PacketPeerUDP.new()
 var _bridge_pid := -1
 var _started := false
+var _flight_use_pfm := false
 var _loaded := false
 var _prev_on_ground := false
 var _prev_vy := 0.0
@@ -274,8 +275,11 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 	throttle = clampf(start_throttle, 0.0, 1.0)
 	if start_mode == 1:
 		match str(spec["jsbsim_id"]):
+			"c172p": throttle = 0.75
 			"p51d": throttle = 0.56
 			"T38": throttle = 0.42
+			"t6texan2": throttle = 0.65
+			"DHC6": throttle = 0.90
 			"f16": throttle = 0.28
 			"f15": throttle = 0.56
 			"X15": throttle = 0.42
@@ -283,16 +287,17 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 			"Concorde": throttle = 0.62
 			"f104": throttle = 0.65
 			"A4": throttle = 0.45
-			"f22": throttle = 0.48
-			"A320": throttle = 0.55
-			"C130": throttle = 0.68
-			"F4N": throttle = 0.50
+			"f22": throttle = 0.43
+			"A320": throttle = 0.54
+			"C130": throttle = 0.70
+			"F4N": throttle = 0.54
 			_: throttle = 0.72
 	prop_lever = 1.0
 	_prev_on_ground = (start_mode == 0)
 	_prev_vy = 0.0
+	_flight_use_pfm = use_native_pfm
 
-	if use_native_pfm:
+	if _flight_use_pfm:
 		_aero.terrain_height = terrain_height
 		_aero.configure(spec)
 		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
@@ -329,7 +334,9 @@ func reset(p: Vector3, yaw_rad := 0.0, start_speed := 0.0, start_throttle := 0.0
 		_loaded = true
 	else:
 		push_warning("JSBSim LOAD yaniti alinamadi — bu ucus icin dahili PFM 240Hz devreye alindi!")
-		_enable_native_pfm()
+		if _aero == null:
+			_aero = AeroModel.new()
+		_flight_use_pfm = true
 		_aero.terrain_height = terrain_height
 		_aero.configure(spec)
 		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
@@ -381,7 +388,7 @@ func heading_deg() -> float:
 func step(dt: float) -> void:
 	if not _started or not _loaded:
 		return
-	if use_native_pfm:
+	if _flight_use_pfm:
 		_aero.terrain_height = terrain_height
 		_aero.mode = AeroModel.Mode.SIM if mode == Mode.SIM else AeroModel.Mode.ASSIST
 		_aero.throttle = throttle

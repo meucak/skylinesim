@@ -78,6 +78,7 @@ static func make_button(txt: String, bg := C_ELEV, border := C_BORDER, fg := C_I
 	var b := Button.new()
 	b.text = txt
 	b.custom_minimum_size = min_sz
+	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_override("font", font_mono_bold() if use_mono else font_bold())
 	b.add_theme_font_size_override("font_size", fsz)
 	b.add_theme_color_override("font_color", fg)

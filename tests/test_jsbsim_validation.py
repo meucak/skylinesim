@@ -46,6 +46,10 @@ FLEET = [
     ("Concorde", 300.0),
     ("f104",     360.0),
     ("A4",       280.0),
+    ("f22",      280.0),
+    ("A320",     260.0),
+    ("C130",     220.0),
+    ("F4N",      280.0),
 ]
 
 THR_MAP = {
@@ -53,7 +57,7 @@ THR_MAP = {
     "p51d": 0.56,
     "T38": 0.42,
     "t6texan2": 0.65,
-    "DHC6": 0.75,
+    "DHC6": 0.90,
     "f16": 0.28,
     "f15": 0.56,
     "X15": 0.42,
@@ -61,6 +65,10 @@ THR_MAP = {
     "Concorde": 0.62,
     "f104": 0.65,
     "A4": 0.45,
+    "f22": 0.43,
+    "A320": 0.54,
+    "C130": 0.70,
+    "F4N": 0.54,
 }
 
 fails = 0
@@ -131,39 +139,62 @@ def main() -> int:
         else:
             raise RuntimeError("Bridge PING timeout")
 
-        # 1) 6-DOF TRIM + CONTROL SIGNS (ALL 12 AIRCRAFT)
+        # 1) 6-DOF TRIM + 5s STABILITY + CONTROL SIGNS (ALL 16 AIRCRAFT)
         for model, kt in FLEET:
+            t_load = time.perf_counter()
             s0 = load_ac(sock, addr, model, 1, kt, alt_agl=5000.0 if model == "X15" else 800.0)
+            load_ms = (time.perf_counter() - t_load) * 1000.0
+            check(f"load speed (<1000ms): {model}", load_ms < 1000.0, f"{load_ms:.1f} ms")
             thr_hold = THR_MAP.get(model, 0.65)
-            # Check hands-off 3 s stability
-            for _ in range(360):
+            # Check hands-off 5 s stability (600 ticks @ 120 Hz)
+            for _ in range(600):
                 st = step_ac(sock, addr, thr=thr_hold, gear=0.0)
             ok_trim = (
                 not math.isnan(st["y"])
                 and st["crashed"] < 0.5
-                and abs(st["g_z"] - 1.0) < 0.55
-                and abs(math.degrees(st["phi"])) < 25.0
+                and abs(st["g_z"] - 1.0) < 0.45
+                and abs(math.degrees(st["phi"])) < 20.0
+                and abs(st["vy"]) < 8.0
                 and st["thrust"] > 0.0
+                and st["rpm"] > 10.0
             )
-            check(f"trim+cruise: {model}", ok_trim,
+            check(f"trim+cruise 5s: {model}", ok_trim,
                   f"ias={st['ias']:.0f}kt g={st['g_z']:+.2f} vs={st['vy']:+.1f} roll={math.degrees(st['phi']):+.1f}° rpm={st['rpm']:.0f} T={st['thrust']:.0f}N")
 
-            # Verify unified control signs!
+            # Verify unified control signs + live articulated control surface outputs!
             load_ac(sock, addr, model, 1, kt, alt_agl=5000.0 if model == "X15" else 800.0)
+            el_peak = 0.0
             for _ in range(25):
                 s_el = step_ac(sock, addr, thr=thr_hold, el=0.45, gear=0.0)
+                if abs(s_el["elev"]) > abs(el_peak):
+                    el_peak = s_el["elev"]
             load_ac(sock, addr, model, 1, kt, alt_agl=5000.0 if model == "X15" else 800.0)
+            al_peak = 0.0
             for _ in range(25):
                 s_al = step_ac(sock, addr, thr=thr_hold, ail=0.45, gear=0.0)
+                if abs(s_al["ail_l"]) > abs(al_peak):
+                    al_peak = s_al["ail_l"]
             load_ac(sock, addr, model, 1, kt, alt_agl=5000.0 if model == "X15" else 800.0)
             for _ in range(25):
                 s_rd = step_ac(sock, addr, thr=thr_hold, rud=0.45, gear=0.0)
-            # Note: B747/Concorde are massive liners and f16 rudder authority is FBW-damped
-            min_r = 0.003 if model == "f16" else (0.008 if model in ("B747", "Concorde") else 0.01)
-            min_p = 0.02 if model == "B747" else 0.05
-            signs_ok = s_el["q"] > 0.02 and s_al["p"] > min_p and s_rd["r"] > min_r
-            check(f"control signs (+el,+ail,+rud): {model}", signs_ok,
-                  f"q={s_el['q']:+.3f} p={s_al['p']:+.3f} r={s_rd['r']:+.3f}")
+            # Note: B747/Concorde/C130 are massive aircraft and f16 rudder authority is FBW-damped
+            min_r = 0.003 if model == "f16" else (0.008 if model in ("B747", "Concorde", "C130") else 0.01)
+            min_p = 0.02 if model in ("B747", "C130") else 0.05
+            min_ail_surf = 0.005 if model == "X15" else 0.01
+            surf_ok = abs(el_peak) > 0.01 and abs(al_peak) > min_ail_surf
+            signs_ok = s_el["q"] > 0.02 and s_al["p"] > min_p and s_rd["r"] > min_r and surf_ok
+            check(f"control signs+surfaces: {model}", signs_ok,
+                  f"q={s_el['q']:+.3f} p={s_al['p']:+.3f} r={s_rd['r']:+.3f} el={el_peak:+.2f} al={al_peak:+.2f}")
+
+        # 1b) RUNWAY GROUND TRIM + 6s FULL-THROTTLE ACCEL (4 NEW AIRCRAFT @ LTFJ 93m & LTBY 788m)
+        for model in ("f22", "A320", "C130", "F4N"):
+            for rwy_name, th_m in (("LTFJ", 93.0), ("LTBY", 788.0)):
+                sg = load_ac(sock, addr, model, 0, 0.0, terrain_h=th_m)
+                for _ in range(720):  # 6 s @ 120 Hz
+                    sg = step_ac(sock, addr, thr=1.0, gear=1.0, th=th_m)
+                rwy_ok = (sg["crashed"] < 0.5) and (sg["ias"] > 8.0) and (sg["thrust"] > 15000.0)
+                check(f"rwy accel {rwy_name}: {model}", rwy_ok,
+                      f"ias={sg['ias']:.1f}kt T={sg['thrust']:.0f}N rpm={sg['rpm']:.0f} crs={int(sg['crashed'])}")
 
         # 2) NACA TR-868 P-51D ROLL RATE CURVE
         for mph in [200, 250, 300, 350]:

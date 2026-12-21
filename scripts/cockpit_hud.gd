@@ -59,6 +59,7 @@ var joy_name := ""
 var declutter_mode := 0  # 0=FULL, 1=CLEAN, 2=OFF
 var hud_color_idx := 0
 var touch_active := false
+var mcp_open := false
 
 var _font: Font
 var _map_t := 0.0
@@ -71,6 +72,17 @@ var _last_meta_sig := ""
 var _last_keys_vis := false
 var _fps_t := 0.0
 var _fps_shown := 0
+
+
+func _set_rect_anchor(c: Control, ax: float, ay: float, ox: float, oy: float, w: float, h: float) -> void:
+	c.anchor_left = ax
+	c.anchor_right = ax
+	c.anchor_top = ay
+	c.anchor_bottom = ay
+	c.offset_left = ox
+	c.offset_right = ox + w
+	c.offset_top = oy
+	c.offset_bottom = oy + h
 
 
 func _ready() -> void:
@@ -97,27 +109,21 @@ func _ready() -> void:
 
 	# Sol üst ince meta satırı
 	meta_bar = Control.new()
-	meta_bar.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	meta_bar.position = Vector2(14, 12)
-	meta_bar.size = Vector2(560, 26)
+	_set_rect_anchor(meta_bar, 0.0, 0.0, 12.0, 10.0, 340.0, 24.0)
 	meta_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	meta_bar.draw.connect(_draw_meta_bar)
 	add_child(meta_bar)
 
 	# Sağ üstte minimap'in hemen solunda "R ●" telemetri kayıt rozeti
 	rec_badge = Control.new()
-	rec_badge.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	rec_badge.position = Vector2(-334, 14)
-	rec_badge.size = Vector2(124, 34)
+	_set_rect_anchor(rec_badge, 1.0, 0.0, -296.0, 12.0, 126.0, 34.0)
 	rec_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rec_badge.draw.connect(_draw_rec_badge)
 	rec_badge.visible = false
 	add_child(rec_badge)
 
 	msg_lbl = Label.new()
-	msg_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	msg_lbl.position = Vector2(-300, 92)
-	msg_lbl.custom_minimum_size = Vector2(600, 32)
+	_set_rect_anchor(msg_lbl, 0.5, 0.0, -300.0, 92.0, 600.0, 32.0)
 	msg_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	msg_lbl.add_theme_font_size_override("font_size", 20)
 	msg_lbl.add_theme_color_override("font_color", C_AMBER)
@@ -126,9 +132,7 @@ func _ready() -> void:
 	add_child(msg_lbl)
 
 	spin_lbl = Label.new()
-	spin_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	spin_lbl.position = Vector2(-300, 126)
-	spin_lbl.custom_minimum_size = Vector2(600, 30)
+	_set_rect_anchor(spin_lbl, 0.5, 0.0, -300.0, 126.0, 600.0, 30.0)
 	spin_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	spin_lbl.add_theme_font_size_override("font_size", 19)
 	spin_lbl.add_theme_color_override("font_color", C_RED)
@@ -137,9 +141,7 @@ func _ready() -> void:
 	add_child(spin_lbl)
 
 	warn_lbl = Label.new()
-	warn_lbl.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	warn_lbl.position = Vector2(-300, -48)
-	warn_lbl.custom_minimum_size = Vector2(600, 22)
+	_set_rect_anchor(warn_lbl, 0.5, 1.0, -300.0, -52.0, 600.0, 22.0)
 	warn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	warn_lbl.add_theme_font_size_override("font_size", 12)
 	warn_lbl.add_theme_color_override("font_color", C_AMBER)
@@ -148,17 +150,13 @@ func _ready() -> void:
 	add_child(warn_lbl)
 
 	ctrl_ind = Control.new()
-	ctrl_ind.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	ctrl_ind.position = Vector2(-248, -184)
-	ctrl_ind.size = Vector2(234, 170)
+	_set_rect_anchor(ctrl_ind, 1.0, 1.0, -246.0, -182.0, 234.0, 170.0)
 	ctrl_ind.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl_ind.draw.connect(_draw_controls)
 	add_child(ctrl_ind)
 
 	minimap = Control.new()
-	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	minimap.position = Vector2(-156, 12)
-	minimap.size = Vector2(144, 144)
+	_set_rect_anchor(minimap, 1.0, 0.0, -160.0, 12.0, 148.0, 148.0)
 	minimap.mouse_filter = Control.MOUSE_FILTER_STOP
 	minimap.gui_input.connect(func(ev: InputEvent) -> void:
 		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
@@ -169,9 +167,7 @@ func _ready() -> void:
 	add_child(minimap)
 
 	key_sheet = Control.new()
-	key_sheet.set_anchors_preset(Control.PRESET_CENTER)
-	key_sheet.position = Vector2(-254, -162)
-	key_sheet.size = Vector2(508, 324)
+	_set_rect_anchor(key_sheet, 0.5, 0.5, -264.0, -180.0, 528.0, 360.0)
 	key_sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	key_sheet.draw.connect(_draw_keysheet)
 	key_sheet.visible = false
@@ -282,18 +278,18 @@ func refresh(dt := 0.016) -> void:
 	glass_layer.visible = hud_on
 	meta_bar.visible = hud_on
 	warn_lbl.visible = hud_on
-	warn_lbl.position = Vector2(-300, -76 if touch_active else -48)
+	var warn_oy := -148.0 if mcp_open else (-76.0 if touch_active else -52.0)
+	_set_rect_anchor(warn_lbl, 0.5, 1.0, -300.0, warn_oy, 600.0, 22.0)
 	minimap.visible = is_full
-	var mm_sz := 134.0 if (touch_active or vp.x < 960.0) else 164.0
-	minimap.position = Vector2(-mm_sz - 12.0, 12.0)
-	minimap.size = Vector2(mm_sz, mm_sz)
+	var mm_sz := 132.0 if (touch_active or vp.x < 960.0) else 148.0
+	_set_rect_anchor(minimap, 1.0, 0.0, -mm_sz - 12.0, 12.0, mm_sz, mm_sz)
 	ctrl_ind.visible = is_full and show_controls and not touch_active
 	key_sheet.visible = show_keys
 
 	var is_rec := recorder != null and recorder.recording
 	rec_badge.visible = is_rec
+	_set_rect_anchor(rec_badge, 1.0, 0.0, -mm_sz - 148.0, 12.0, 126.0, 34.0)
 	if is_rec:
-		rec_badge.position = Vector2(-mm_sz - 146.0, 14.0)
 		rec_badge.queue_redraw()
 	_fps_t += dt
 	if _fps_t >= 0.5:
@@ -350,35 +346,30 @@ func _draw_meta_bar() -> void:
 		return
 	var hc := _hud_col()
 	var mode_s := fm.backend_name if fm.mode == JSBSimClient.Mode.SIM else "ASSIST"
-	var txt := ""
-	if touch_active:
-		txt = "%s · %s · %s · %d/%d · %d FPS" % [
-			plane_name, mode_s, cam_name, world.gates_passed, world.gates.size(), _fps_shown
-		]
-	else:
-		txt = "%s · %s · %s · %d/%d · %d FPS · [U]%s [Y]%s [K]?" % [
-			plane_name, mode_s, cam_name, world.gates_passed, world.gates.size(), _fps_shown,
-			DECLUTTER_NAMES[declutter_mode], HUD_COLOR_NAMES[hud_color_idx]
-		]
-	meta_bar.draw_rect(Rect2(Vector2.ZERO, Vector2(maxf(280.0 if touch_active else 340.0, txt.length() * 6.4 + 18.0), 24)), Color(0.035, 0.047, 0.066, 0.80))
+	var txt := "%s · %s · %s · %d/%d · %d FPS" % [
+		plane_name, mode_s, cam_name, world.gates_passed, world.gates.size(), _fps_shown
+	]
+	var bw := minf(336.0, maxf(240.0, txt.length() * 6.4 + 16.0))
+	meta_bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bw, 24)), Color(0.035, 0.047, 0.066, 0.80))
 	meta_bar.draw_rect(Rect2(0, 0, 3, 24), hc)
-	_hstr(meta_bar, Vector2(10, 16), txt, 10, hc)
+	_hstr(meta_bar, Vector2(9, 16), txt, 10, hc, HORIZONTAL_ALIGNMENT_LEFT, bw - 14.0)
 
 
 func _draw_rec_badge() -> void:
 	if recorder == null or not recorder.recording:
 		return
+	var f := _font if _font != null else ThemeDB.fallback_font
 	var sz := rec_badge.size
 	rec_badge.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.10, 0.02, 0.02, 0.88))
 	rec_badge.draw_rect(Rect2(Vector2.ZERO, sz), C_RED, false, 1.2)
-	rec_badge.draw_string(ThemeDB.fallback_font, Vector2(12, 23), "R", HORIZONTAL_ALIGNMENT_LEFT, -1, 17, C_INK)
+	rec_badge.draw_string(f, Vector2(12, 23), "R", HORIZONTAL_ALIGNMENT_LEFT, -1, 17, C_INK)
 	var blink := 0.55 + 0.45 * absf(sin(_pulse_t * 3.8))
 	rec_badge.draw_circle(Vector2(34, 17), 6.2, Color(C_RED.r, C_RED.g, C_RED.b, blink))
 	var sec := int(recorder.elapsed_s)
 	var mm := sec / 60
 	var ss := sec % 60
-	rec_badge.draw_string(ThemeDB.fallback_font, Vector2(49, 16), "%02d:%02d" % [mm, ss], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_INK)
-	rec_badge.draw_string(ThemeDB.fallback_font, Vector2(49, 29), "%d pt" % recorder.sample_count, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
+	rec_badge.draw_string(f, Vector2(49, 16), "%02d:%02d" % [mm, ss], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_INK)
+	rec_badge.draw_string(f, Vector2(49, 29), "%d pt" % recorder.sample_count, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
 
 
 func _draw_pitch_ladder() -> void:
@@ -515,7 +506,7 @@ func _draw_glass() -> void:
 	_draw_alt_tape(Vector2(cc.x + tape_dx, cc.y), tape_h, hc)
 
 	# 5) Üst Hareketli HDG Pusula Şeridi + Turn-Rate Barı
-	_draw_heading_tape(Vector2(cc.x, maxf(54.0, cc.y - tape_h * 0.5 - 38.0)), clampf(sz.x * 0.28, 250.0, 360.0), hc)
+	_draw_heading_tape(Vector2(cc.x, maxf(70.0, cc.y - tape_h * 0.5 - 38.0)), clampf(sz.x * 0.28, 250.0, 360.0), hc)
 
 	# 6) Alt Yay Yatış Açısı (Bank Scale) + Flight Director + ILS LOC/GS + WP
 	_draw_bank_scale(cc, minf(tape_h * 0.5 + 24.0, sz.y * 0.43), hc)
@@ -776,11 +767,11 @@ func _draw_nav_box(_sz: Vector2) -> void:
 	var txt := "NAV %s · %.1f NM · BRG %03d° · ETE %s" % [
 		str(nav["name"]), float(nav["dist_nm"]), int(round(float(nav["brg_deg"]))) % 360, ete_txt
 	]
-	var y := 44.0 if not touch_active else 58.0
-	var bw := maxf(260.0, txt.length() * 6.5 + 16.0)
-	glass_layer.draw_rect(Rect2(14, y, bw, 22), Color(0.025, 0.032, 0.042, 0.68))
-	glass_layer.draw_rect(Rect2(14, y, 3, 22), Color(1.0, 0.36, 0.90, 0.95))
-	_hstr(glass_layer, Vector2(22, y + 15), txt, 11, Color(1.0, 0.68, 0.95, 0.98))
+	var y := 40.0 if not touch_active else 58.0
+	var bw := minf(336.0, maxf(240.0, txt.length() * 6.4 + 16.0))
+	glass_layer.draw_rect(Rect2(12, y, bw, 22), Color(0.025, 0.032, 0.042, 0.68))
+	glass_layer.draw_rect(Rect2(12, y, 3, 22), Color(1.0, 0.36, 0.90, 0.95))
+	_hstr(glass_layer, Vector2(20, y + 15), txt, 10, Color(1.0, 0.68, 0.95, 0.98), HORIZONTAL_ALIGNMENT_LEFT, bw - 12.0)
 
 
 func _draw_bank_scale(cc: Vector2, rad: float, hc: Color) -> void:
@@ -828,12 +819,13 @@ func _draw_hud_corners(cc: Vector2, tape_dx: float, tape_h: float, hc: Color) ->
 func _draw_controls() -> void:
 	if fm == null:
 		return
+	var f := _font if _font != null else ThemeDB.fallback_font
 	var hc := _hud_col()
 	var sz := ctrl_ind.size
 	ctrl_ind.draw_rect(Rect2(Vector2.ZERO, sz), C_PANEL)
 	ctrl_ind.draw_rect(Rect2(Vector2.ZERO, sz), C_BORDER, false, 1.0)
 	ctrl_ind.draw_rect(Rect2(0, 0, sz.x, 2), hc)
-	ctrl_ind.draw_string(ThemeDB.fallback_font, Vector2(10, 14), "STICK & SURFACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
+	ctrl_ind.draw_string(f, Vector2(10, 14), "STICK & SURFACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_MUTED)
 
 	var bx := 32.0
 	var by := 22.0
@@ -899,15 +891,16 @@ func _draw_controls() -> void:
 		fm.flaps_deg,
 		int(fm.out_sb_pos * 100.0),
 	]
-	ctrl_ind.draw_string(ThemeDB.fallback_font, Vector2(12, 158), surf_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_MUTED)
+	ctrl_ind.draw_string(f, Vector2(12, 158), surf_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_MUTED)
 
 
 func _draw_keysheet() -> void:
+	var f := _font if _font != null else ThemeDB.fallback_font
 	var hc := _hud_col()
 	var sz := key_sheet.size
 	key_sheet.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.025, 0.032, 0.042, 0.94))
 	key_sheet.draw_rect(Rect2(Vector2.ZERO, sz), hc, false, 1.2)
-	key_sheet.draw_string(ThemeDB.fallback_font, Vector2(20, 28), "UÇUŞ KONTROL REHBERİ  ([K] KAPAT)", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, hc)
+	key_sheet.draw_string(f, Vector2(20, 28), "UÇUŞ KONTROL REHBERİ  ([K] KAPAT)", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, hc)
 	var rows := [
 		["W / S  veya  ↑ / ↓", "Pitch (W burun aşağı · S çek / I ters)"],
 		["A / D  veya  ← / →", "Roll (sola / sağa yatış)"],
@@ -918,18 +911,18 @@ func _draw_keysheet() -> void:
 		["B", "Hava Freni (Speedbrake) Aç / Kapat"],
 		["SPACE  ·  Z / X", "Teker Freni  ·  Sol / Sağ Diferansiyel Fren"],
 		["[ / ]", "Pervane RPM Governor Kolu"],
-		["ALT + WASD / QE", "3-Eksen Trim · ALT+T Sıfır · ALT+6 P-51 Kalkış"],
+		["ALT + OK / WS / QE", "3-Eksen Trim · ALT+T Sıfır · ALT+6 P-51 Kalkış"],
 		["U  ·  Y", "HUD Declutter (FULL/CLEAN/OFF) · Renk (G/A/C)"],
 		["0 (SIFIR)", "Kara Kutu Telemetri Kaydı Başlat / Durdur (CSV)"],
 		["F1 – F5  /  C", "Kamera (Kokpit FPV · Orbit · Flyby · Takip · Burun)"],
 		["P  ·  HOME", "Uydu Harita & Uçuş Planı  ·  Kokpit Bakış Ortala"],
-		["ALT+A  ·  ALT+M", "Otopilot Aç/Kapat (AP)  ·  MCP Panel Göster/Gizle"],
+		["ALT+A · ALT+M · ALT+L", "Otopilot (AP) · MCP Panel · LNAV Rota"],
 		["M · H · N · R/T/L", "Fare Lövye · Sim/Assist · Hava · LTFJ / Havada / LTBY"],
 	]
 	for i in rows.size():
-		var y := 54.0 + i * 18.0
-		key_sheet.draw_string(ThemeDB.fallback_font, Vector2(20, y), rows[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_INK)
-		key_sheet.draw_string(ThemeDB.fallback_font, Vector2(188, y), rows[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_MUTED)
+		var y := 56.0 + i * 18.0
+		key_sheet.draw_string(f, Vector2(20, y), rows[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_INK)
+		key_sheet.draw_string(f, Vector2(198, y), rows[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_MUTED)
 
 
 func _world_to_map(wx: float, wz: float, c: Vector2, r: float) -> Vector2:

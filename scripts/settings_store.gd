@@ -39,7 +39,11 @@ static func detect_default_quality() -> int:
 	return 1
 
 
-func _init() -> void:
+var settings_path := SETTINGS_PATH
+
+
+func _init(path := SETTINGS_PATH) -> void:
+	settings_path = path
 	graphics_quality = detect_default_quality()
 	load_cfg()
 
@@ -70,7 +74,7 @@ func reset_defaults() -> void:
 
 func load_cfg() -> void:
 	var cf := ConfigFile.new()
-	if cf.load(SETTINGS_PATH) != OK:
+	if cf.load(settings_path) != OK:
 		return
 	stick_scale = float(cf.get_value("controls", "stick_scale", stick_scale))
 	ui_scale = float(cf.get_value("controls", "ui_scale", ui_scale))
@@ -100,7 +104,7 @@ func save_cfg() -> void:
 	cf.set_value("graphics", "quality", graphics_quality)
 	cf.set_value("graphics", "vsync", vsync)
 	cf.set_value("audio", "master_volume", master_volume)
-	cf.save(SETTINGS_PATH)
+	cf.save(settings_path)
 
 
 static func _make_box(bg: Color, border := C_BORDER, bw := 1, rad := 2, px := 14, py := 10) -> StyleBoxFlat:
@@ -154,6 +158,7 @@ func build_settings_modal(on_changed: Callable, on_close: Callable) -> CanvasLay
 	var btn_x := Button.new()
 	btn_x.text = "✕"
 	btn_x.custom_minimum_size = Vector2(44, 38)
+	btn_x.focus_mode = Control.FOCUS_NONE
 	btn_x.add_theme_stylebox_override("normal", _make_box(C_ELEV, C_BORDER, 1, 2, 8, 4))
 	btn_x.add_theme_stylebox_override("hover", _make_box(Color("252a33"), C_GOLD, 1, 2, 8, 4))
 	btn_x.add_theme_color_override("font_color", C_INK)
@@ -291,6 +296,7 @@ func build_settings_modal(on_changed: Callable, on_close: Callable) -> CanvasLay
 		qb.text = QUALITY_NAMES[qi]
 		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		qb.custom_minimum_size = Vector2(0, 40)
+		qb.focus_mode = Control.FOCUS_NONE
 		qb.add_theme_font_size_override("font_size", 11)
 		var qidx := qi
 		qb.pressed.connect(func() -> void:
@@ -330,6 +336,7 @@ func build_settings_modal(on_changed: Callable, on_close: Callable) -> CanvasLay
 	var btn_reset := Button.new()
 	btn_reset.text = "VARSAYILAN"
 	btn_reset.custom_minimum_size = Vector2(118, 44)
+	btn_reset.focus_mode = Control.FOCUS_NONE
 	btn_reset.add_theme_font_size_override("font_size", 12)
 	btn_reset.add_theme_stylebox_override("normal", _make_box(C_ELEV, C_BORDER, 1, 2))
 	btn_reset.add_theme_stylebox_override("hover", _make_box(Color("252a33"), C_MUTED, 1, 2))
@@ -345,6 +352,7 @@ func build_settings_modal(on_changed: Callable, on_close: Callable) -> CanvasLay
 	var btn_done := Button.new()
 	btn_done.text = "TAMAM"
 	btn_done.custom_minimum_size = Vector2(124, 44)
+	btn_done.focus_mode = Control.FOCUS_NONE
 	btn_done.add_theme_font_size_override("font_size", 13)
 	btn_done.add_theme_stylebox_override("normal", _make_box(C_GOLD, C_GOLD, 1, 2))
 	btn_done.add_theme_stylebox_override("hover", _make_box(Color("e2c155"), C_GOLD, 1, 2))
