@@ -68,8 +68,24 @@ func load_aircraft(spec: Dictionary) -> void:
 
 	for bname in spec["burners"]:
 		var bnode := model_root.find_child(str(bname), true, false) as MeshInstance3D
-		if bnode != null:
-			burner_nodes.append(bnode)
+		if bnode == null or bnode.mesh == null:
+			continue
+		var bb := bnode.mesh.get_aabb()
+		# Pivot'u nozül ağzına (max_x, merkez y/z) yerleştir — böylece scale artınca alev arkaya KAYMAZ!
+		var nozzle_local := Vector3(
+			bb.position.x + bb.size.x,
+			bb.position.y + bb.size.y * 0.5,
+			bb.position.z + bb.size.z * 0.5
+		)
+		var bparent := bnode.get_parent()
+		var bpivot := Node3D.new()
+		bpivot.name = str(bname) + "_pivot"
+		bpivot.position = bnode.position + nozzle_local
+		bparent.add_child(bpivot)
+		bparent.remove_child(bnode)
+		bpivot.add_child(bnode)
+		bnode.position = -nozzle_local
+		burner_nodes.append(bpivot)
 
 	var gn := model_root.find_child("gear", true, false) as Node3D
 	if gn != null:
