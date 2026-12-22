@@ -637,7 +637,7 @@ class JSBSimBridge:
         self._safe_set("position/terrain-elevation-asl-ft", terrain_h_m / FT_TO_M)
         self._safe_set("systems/crash-detect/crashed", 0.0)
 
-        n_ticks = max(1, min(8, int(round(dt / SIM_DT)))) if dt > 0.0 else 1
+        n_ticks = max(1, min(32, int(round(dt / SIM_DT)))) if dt > 0.0 else 1
         if not self.crashed:
             for _ in range(n_ticks):
                 if self.infinite_fuel and self._tank_init_lbs:

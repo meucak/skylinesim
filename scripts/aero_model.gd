@@ -729,8 +729,8 @@ func step(dt: float) -> void:
 			var burn := (0.045 + throttle * 0.14 + _ab_level * 0.28) if str(spec["engine"]) == "jet" else (0.012 + throttle * 0.065)
 			fuel_kg = maxf(fuel_kg - burn * dt, 0.0)
 
-	# 4) 240 Hz Sub-step RK2 (Midpoint) İntegrasyon (2x @ 120 Hz -> yüksek G ve spin'de kaya gibi stabil!)
-	var sub_n := 2
+	# 4) 240 Hz Sub-step RK2 (Midpoint) İntegrasyon (2x @ 120 Hz; warp'ta otomatik ölçeklenir)
+	var sub_n := maxi(2, int(ceil(dt * 240.0)))
 	var h := dt / float(sub_n)
 	if not crashed:
 		for si in sub_n:

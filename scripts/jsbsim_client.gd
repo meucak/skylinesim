@@ -501,7 +501,8 @@ func step(dt: float) -> void:
 	_drain_udp()
 	_udp.put_packet(buf.data_array)
 
-	var pkt := _wait_stat(40)
+	var wait_ms := 120 if dt > 0.05 else 40
+	var pkt := _wait_stat(wait_ms)
 	if pkt.size() >= 144 and pkt.slice(0, 4).get_string_from_ascii() == "STAT":
 		_apply_stat(pkt)
 

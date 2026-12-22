@@ -8,7 +8,7 @@ extends Node3D
 enum State { MENU, FLY, PAUSE }
 
 const CAM_NAMES := ["F1 KOKPİT", "F2 HARİCİ", "F3 FLYBY", "F4 TAKİP", "F5 BURUN"]
-const TIME_WARPS: Array[int] = [1, 2, 3, 8, 10, 20]
+const TIME_WARPS: Array[int] = [1, 2, 4, 8, 16]
 
 var state := State.MENU
 var world := WorldBuilder.new()
@@ -47,7 +47,16 @@ var _btn_rule_blk: Button
 var _btn_rule_fuel: Button
 var _time_warp_idx := 0
 var _warp_frame_id := -1
+var _warp_accum_dt := 0.0
 var _hud_warp_t := 0.0
+var _prev_pos := Vector3.ZERO
+var _cur_pos := Vector3.ZERO
+var _prev_basis := Basis.IDENTITY
+var _cur_basis := Basis.IDENTITY
+var _prev_cg_h := 0.0
+var _cur_cg_h := 0.0
+var _cam_off_smooth := Vector3.ZERO
+var _cam_off_init := false
 var _is_mobile := false
 var _touch_override := false
 var _trim_takeoff_on := false
@@ -421,6 +430,8 @@ func _cycle_time_warp(delta: int) -> void:
 		_time_warp_idx = 0
 	else:
 		_time_warp_idx = posmod(_time_warp_idx + delta, TIME_WARPS.size())
+	_warp_accum_dt = 0.0
+	_warp_frame_id = -1
 	var m := TIME_WARPS[_time_warp_idx]
 	if ap_panel != null:
 		ap_panel.set_time_warp_display(m)
@@ -792,16 +803,26 @@ func _spawn_flight(mode_start: int) -> void:
 	ap.disengage("SILENT")
 	ap.sync_targets_from_aircraft(fm)
 	_time_warp_idx = 0
+	_warp_accum_dt = 0.0
+	_warp_frame_id = -1
 	if ap_panel != null:
 		ap_panel.set_time_warp_display(1)
+	_prev_pos = fm.pos
+	_cur_pos = fm.pos
+	_prev_basis = fm.basis
+	_cur_basis = fm.basis
+	_prev_cg_h = maxf(fm.cg_to_wheel_m, 0.0)
+	_cur_cg_h = _prev_cg_h
 	_hide_crash_overlay()
 	_look_yaw = 0.0
 	_look_pitch = 0.0
+	_cam_off_init = false
 	_snap_camera()
 
 
 func _set_cam(m: int) -> void:
 	_cam_mode = clampi(m, 0, CAM_NAMES.size() - 1)
+	_cam_off_init = false
 	if _cam_mode == 2:
 		# F3 Flyby: uçağın önüne konumlandır, geçerken takip et!
 		var fwd := (-fm.basis.z)
@@ -866,20 +887,18 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 		return
 	var alt := Input.is_key_pressed(KEY_ALT)
 
-	# Alt + Ok / WS / QE: 3-Eksen Trim · Alt+A/M/L: Otopilot (Ctrl artık Throttle Down!)
+	# Alt + Ok / WASD / QE: 3-Eksen Trim · Alt+M: MCP Paneli (Ctrl artık Throttle Down!)
 	if alt:
 		match ev.keycode:
 			KEY_UP, KEY_W: fm.trim_elev = clampf(fm.trim_elev - 0.05, -1.0, 1.0); return
 			KEY_DOWN, KEY_S: fm.trim_elev = clampf(fm.trim_elev + 0.05, -1.0, 1.0); return
-			KEY_LEFT: fm.trim_ail = clampf(fm.trim_ail - 0.05, -1.0, 1.0); return
+			KEY_LEFT, KEY_A: fm.trim_ail = clampf(fm.trim_ail - 0.05, -1.0, 1.0); return
 			KEY_RIGHT, KEY_D: fm.trim_ail = clampf(fm.trim_ail + 0.05, -1.0, 1.0); return
 			KEY_Q: fm.trim_rud = clampf(fm.trim_rud - 0.05, -1.0, 1.0); return
 			KEY_E: fm.trim_rud = clampf(fm.trim_rud + 0.05, -1.0, 1.0); return
 			KEY_T: fm.reset_trim(); return
 			KEY_6: fm.apply_takeoff_trim(); return
-			KEY_A: ap.toggle_ap(fm); return
 			KEY_M: ap_panel.toggle_panel(); return
-			KEY_L: ap.set_lat_mode(Autopilot.LatMode.ROL if ap.lat_mode == Autopilot.LatMode.LNAV else Autopilot.LatMode.LNAV, fm); return
 			KEY_ENTER, KEY_KP_ENTER: hud.show_controls = not hud.show_controls; return
 
 	if ev.keycode == KEY_0 or ev.keycode == KEY_KP_0 or ev.physical_keycode == KEY_0:
@@ -919,6 +938,8 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 			hud.show_keys = not hud.show_keys
 		KEY_TAB:
 			hud.show_controls = not hud.show_controls
+		KEY_O:
+			hud.toggle_hud()
 		KEY_U:
 			hud.cycle_declutter()
 		KEY_Y:
@@ -1031,13 +1052,20 @@ func _physics_process(dt: float) -> void:
 	if _invert_pitch:
 		final_p = -final_p
 	var warp_n := TIME_WARPS[_time_warp_idx]
+	var ticks_to_run := 1
 	if warp_n > 1:
+		_warp_accum_dt += dt
 		var fid := Engine.get_frames_drawn()
 		if fid == _warp_frame_id:
-			return  # Catch-up sarmalını kes: kare başına tek warp patlaması!
+			return  # Catch-up sarmalını kes ama geçen süreyi biriktir!
 		_warp_frame_id = fid
-	var batch_n := 4 if warp_n >= 10 else (2 if warp_n >= 8 else 1)
-	var rem := warp_n
+		var real_ticks := maxi(1, int(round(_warp_accum_dt / dt)))
+		ticks_to_run = mini(real_ticks * warp_n, 48)
+		_warp_accum_dt = 0.0
+	else:
+		_warp_accum_dt = 0.0
+	var batch_n := 8 if warp_n >= 8 else (4 if warp_n >= 4 else 1)
+	var rem := ticks_to_run
 	var steps_done := 0
 	while rem > 0:
 		var cur_n := mini(rem, batch_n)
@@ -1084,6 +1112,7 @@ func _physics_process(dt: float) -> void:
 		# Time Warp güvenlik freni: sadece gerçek kaza/stall durumunda 1x'e dön!
 		if _time_warp_idx > 0 and (fm.crashed or fm.out_stall):
 			_time_warp_idx = 0
+			_warp_accum_dt = 0.0
 			if ap_panel != null:
 				ap_panel.set_time_warp_display(1)
 			break
@@ -1094,23 +1123,28 @@ func _physics_process(dt: float) -> void:
 	_prev_on_ground = fm.out_on_ground
 	_td_shake = maxf(_td_shake - dt * 1.4, 0.0)
 
-	var h_cg := maxf(fm.cg_to_wheel_m, 0.0)
-	var cg_world := fm.pos + Vector3(0.0, h_cg, 0.0)
-	var rig_origin := cg_world + fm.basis * Vector3(0.0, -h_cg, 0.0)
-	rig.global_transform = Transform3D(fm.basis, rig_origin)
+	if warp_n > 1:
+		_cur_pos = fm.pos
+		_cur_basis = fm.basis
+		_cur_cg_h = maxf(fm.cg_to_wheel_m, 0.0)
+		_prev_pos = _cur_pos
+		_prev_basis = _cur_basis
+		_prev_cg_h = _cur_cg_h
+	else:
+		_prev_pos = _cur_pos
+		_prev_basis = _cur_basis
+		_prev_cg_h = _cur_cg_h
+		_cur_pos = fm.pos
+		_cur_basis = fm.basis
+		_cur_cg_h = maxf(fm.cg_to_wheel_m, 0.0)
+
 	if warp_n < 8:
 		rig.animate(
-			fm.out_rpm_norm, fm.out_ab_level, fm.gear_pos, dt,
+			fm.out_rpm_norm, fm.out_ab_level, fm.gear_pos, dt * float(maxi(steps_done, 1)),
 			fm.out_ail_l_rad, fm.out_ail_r_rad, fm.out_elev_rad, fm.out_rud_rad, fm.flaps_deg, fm.out_sb_pos
 		)
-		var hg := maxf(world.height(fm.pos.x, fm.pos.z), WorldBuilder.SEA_LEVEL)
-		blob_shadow.visible = true
-		blob_shadow.global_position = Vector3(fm.pos.x, hg + 0.16, fm.pos.z)
-		var sc := clampf(1.0 - maxf(fm.pos.y - hg, 0.0) / 140.0, 0.25, 1.0)
-		blob_shadow.scale = Vector3(sc, 1.0, sc)
 	else:
 		rig.sync_gear(fm.gear_pos)
-		blob_shadow.visible = false
 
 
 func _process(dt: float) -> void:
@@ -1127,14 +1161,30 @@ func _process(dt: float) -> void:
 		return
 
 	var warp_cur := TIME_WARPS[_time_warp_idx]
+	var alpha := 1.0 if warp_cur > 1 else clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+	var ren_pos := _prev_pos.lerp(_cur_pos, alpha)
+	var ren_basis := Basis(_prev_basis.get_rotation_quaternion().slerp(_cur_basis.get_rotation_quaternion(), alpha)).orthonormalized()
+	var ren_cg_h := lerpf(_prev_cg_h, _cur_cg_h, alpha)
+	var ren_cg_world := ren_pos + Vector3(0.0, ren_cg_h, 0.0)
+	var ren_rig_origin := ren_cg_world + ren_basis * Vector3(0.0, -ren_cg_h, 0.0)
+	rig.global_transform = Transform3D(ren_basis, ren_rig_origin)
+	if warp_cur < 8:
+		var hg := maxf(world.height(ren_pos.x, ren_pos.z), WorldBuilder.SEA_LEVEL)
+		blob_shadow.visible = true
+		blob_shadow.global_position = Vector3(ren_pos.x, hg + 0.16, ren_pos.z)
+		var sc := clampf(1.0 - maxf(ren_pos.y - hg, 0.0) / 140.0, 0.25, 1.0)
+		blob_shadow.scale = Vector3(sc, 1.0, sc)
+	else:
+		blob_shadow.visible = false
+
 	world.set_warp_lod(warp_cur)
 	if warp_cur < 8:
-		world.update_props(dt, fm.wind, fm.pos)
+		world.update_props(dt, fm.wind, ren_pos)
 	if _crash_timer > 0.0:
 		_crash_timer -= dt
 		if _crash_timer <= 0.0 and fm.crashed and state == State.FLY:
 			_show_crash_overlay()
-	_update_camera(dt)
+	_update_camera(dt, ren_pos, ren_basis, ren_cg_h, ren_rig_origin)
 	world.update_altitude_lod(cam.global_position, _weather_idx)
 	if absf(fm.flaps_deg - _prev_flaps_deg) > 0.15:
 		_flaps_snd_t = 0.25
@@ -1152,6 +1202,8 @@ func _process(dt: float) -> void:
 	recorder.tick_status(dt)
 	hud.cam_mode = _cam_mode
 	hud.cam_name = CAM_NAMES[_cam_mode]
+	hud.render_basis = ren_basis
+	hud._has_render_basis = true
 	hud.touch_active = _touch_enabled()
 	hud.mcp_open = ap_panel.panel_open
 	_hud_warp_t += dt
@@ -1178,9 +1230,9 @@ func _snap_camera() -> void:
 	cam.look_at(fm.pos + Vector3(0, 1.4, 0), Vector3.UP)
 
 
-func _update_camera(dt: float) -> void:
+func _update_camera(dt: float, ren_pos: Vector3, ren_basis: Basis, h_cg: float, rig_origin: Vector3) -> void:
 	var spec: Dictionary = AircraftData.FLEET[_aircraft_idx]
-	_shake_t += dt * 44.0
+	_shake_t += dt * 32.0
 	rig.set_cockpit_hidden(_cam_mode == 0)
 
 	var v_ratio := clampf(fm.out_speed / maxf(float(spec["v_ref"]) * 1.2, 40.0), 0.0, 1.3)
@@ -1190,20 +1242,20 @@ func _update_camera(dt: float) -> void:
 		target_fov = 46.0
 	cam.fov = lerpf(cam.fov, target_fov, 1.0 - exp(-4.0 * dt))
 
-	var vib := fm.out_buffet * 0.16 + _td_shake
+	var vib := fm.out_buffet * 0.11 + _td_shake
 	var shake := Vector3(sin(_shake_t * 1.3), cos(_shake_t * 1.7), 0.0) * vib
 
 	# Dinamik görüş mesafesi: irtifaya göre ufuk çizgisi (ön taraftaki arazi ASLA kesilmez!)
 	var base_far := 28000.0 if settings.graphics_quality == 0 else (42000.0 if settings.graphics_quality == 1 else 65000.0)
-	var alt_m := maxf(fm.pos.y, 0.0)
+	var alt_m := maxf(ren_pos.y, 0.0)
 	var horizon_m := sqrt(2.0 * 6371000.0 * maxf(alt_m, 40.0))
 	cam.far = clampf(maxf(base_far, horizon_m * 0.72 + 18000.0), base_far, 160000.0)
 	var ext_near := 2.4 if alt_m > 1800.0 else 0.8
 
-	var h_cg := maxf(fm.cg_to_wheel_m, 0.0)
-	var cg_world := fm.pos + Vector3(0.0, h_cg, 0.0)
-	var rig_origin := cg_world + fm.basis * Vector3(0.0, -h_cg, 0.0)
 	var look_h := h_cg if h_cg > 0.05 else 1.2
+	var fwd_r := -ren_basis.z
+	var yaw := atan2(fwd_r.x, -fwd_r.z)
+	var pitch_r := asin(clampf(fwd_r.y, -1.0, 1.0))
 
 	match _cam_mode:
 		0: # F1 3B Kokpit + mouse-look + G-kuvveti kafa ataleti
@@ -1214,37 +1266,47 @@ func _update_camera(dt: float) -> void:
 				clampf(fm.throttle * 0.012, 0.0, 0.025)
 			)
 			var head_b := Basis(Vector3.UP, _look_yaw) * Basis(Vector3.RIGHT, _look_pitch)
-			cam.global_transform = Transform3D(fm.basis * head_b, rig_origin + fm.basis * (Vector3(spec["cockpit_pos"]) + head_g + shake * 0.12))
+			cam.global_transform = Transform3D(ren_basis * head_b, rig_origin + ren_basis * (Vector3(spec["cockpit_pos"]) + head_g + shake * 0.10))
 			rig.update_cockpit(fm, dt)
-		1: # F2 Serbest Harici Orbit
+		1: # F2 Serbest Harici Orbit (ofset yumuşatma -> hızda sıfır titreme!)
 			cam.near = ext_near
 			var ox := cos(_orbit_pitch) * sin(_orbit_yaw) * _orbit_dist
 			var oy := sin(_orbit_pitch) * _orbit_dist
 			var oz := cos(_orbit_pitch) * cos(_orbit_yaw) * _orbit_dist
-			var want := fm.pos + Vector3(ox, maxf(oy, -2.0), oz)
+			var want_off := Vector3(ox, maxf(oy, -2.0), oz)
+			if not _cam_off_init:
+				_cam_off_smooth = want_off
+				_cam_off_init = true
+			else:
+				_cam_off_smooth = _cam_off_smooth.lerp(want_off, 1.0 - exp(-12.0 * dt))
+			var want := ren_pos + _cam_off_smooth
 			var gh := maxf(world.height(want.x, want.z), WorldBuilder.SEA_LEVEL) + 1.5
 			want.y = maxf(want.y, gh)
-			cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-10.0 * dt))
-			cam.look_at(fm.pos + Vector3(0, look_h, 0), Vector3.UP)
+			cam.global_position = want
+			cam.look_at(ren_pos + Vector3(0, look_h, 0), Vector3.UP)
 		2: # F3 Flyby
 			cam.near = ext_near
 			cam.global_position = _flyby_anchor
-			if fm.pos.distance_squared_to(_flyby_anchor) > 1.0:
-				cam.look_at(fm.pos + Vector3(0, look_h, 0), Vector3.UP)
+			if ren_pos.distance_squared_to(_flyby_anchor) > 1.0:
+				cam.look_at(ren_pos + Vector3(0, look_h, 0), Vector3.UP)
 		4: # F5 Burun
 			cam.near = 0.25
-			cam.global_transform = Transform3D(fm.basis, rig_origin + fm.basis * (Vector3(spec["nose_pos"]) + shake * 0.18))
-		_: # F4 Dinamik Takip (hafif yatış ve hız vektörü bağlantılı — ağırlık hissi!)
+			cam.global_transform = Transform3D(ren_basis, rig_origin + ren_basis * (Vector3(spec["nose_pos"]) + shake * 0.14))
+		_: # F4 Dinamik Takip (ofset yumuşatmalı, hız-gecikme titremesi sıfır!)
 			cam.near = ext_near
-			var yaw := fm.yaw_angle()
-			_cam_yaw = lerp_angle(_cam_yaw, yaw, 1.0 - exp(-3.4 * dt))
+			_cam_yaw = lerp_angle(_cam_yaw, yaw, 1.0 - exp(-3.8 * dt))
 			var back := Vector3(-sin(_cam_yaw), 0.0, cos(_cam_yaw))
 			var g_lag := clampf((fm.out_g - 1.0) * 0.35, -0.8, 1.6)
-			var climb_off := clampf(fm.pitch_angle() * 2.2, -1.6, 2.2)
-			var want := fm.pos + back * (float(spec["cam_dist"]) + g_lag * 1.1) + Vector3(0, float(spec["cam_height"]) - g_lag * 0.6 - climb_off * 0.35, 0) + shake
+			var climb_off := clampf(pitch_r * 2.2, -1.6, 2.2)
+			var want_off := back * (float(spec["cam_dist"]) + g_lag * 1.1) + Vector3(0, float(spec["cam_height"]) - g_lag * 0.6 - climb_off * 0.35, 0)
+			if not _cam_off_init:
+				_cam_off_smooth = want_off
+				_cam_off_init = true
+			else:
+				_cam_off_smooth = _cam_off_smooth.lerp(want_off, 1.0 - exp(-8.0 * dt))
+			var want := ren_pos + _cam_off_smooth + shake
 			var gh := maxf(world.height(want.x, want.z), WorldBuilder.SEA_LEVEL) + 2.5
 			want.y = maxf(want.y, gh)
-			cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-6.2 * dt))
-			var lead := fm.pos + (-fm.basis.z) * (2.5 + v_ratio * 2.0) + Vector3(0, look_h, 0)
-			var up_blend := Vector3.UP.lerp(fm.basis.y, 0.18).normalized()
-			cam.look_at(lead, up_blend)
+			cam.global_position = want
+			var lead := ren_pos + fwd_r * (2.5 + v_ratio * 2.0) + Vector3(0, look_h, 0)
+			cam.look_at(lead, Vector3.UP)

@@ -109,7 +109,7 @@ func _build_ui() -> void:
 	th.add_child(sp)
 
 	var hint := Label.new()
-	hint.text = "F1 Kokpit · Alt+A Autopilot · Alt+M MCP · P Harita · 0 Kayıt"
+	hint.text = "F1 Kokpit · Alt+WASD Trim · Alt+M MCP · P Harita · 0 Kayıt"
 	hint.add_theme_font_override("font", AvionicsTheme.font_mono())
 	hint.add_theme_font_size_override("font_size", 10)
 	hint.add_theme_color_override("font_color", AvionicsTheme.C_MUTED)

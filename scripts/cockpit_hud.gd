@@ -49,6 +49,10 @@ var recorder: FlightRecorder
 var flight_plan: FlightPlan
 var ap: Autopilot
 var cam: Camera3D
+var render_basis := Basis.IDENTITY
+var _has_render_basis := false
+var _hud_center := Vector2.ZERO
+var _hud_in_front := true
 var _sat_tex: Texture2D
 var cam_mode := 3
 var cam_name := "F4 TAKİP"
@@ -57,6 +61,7 @@ var show_controls := true
 var show_keys := false
 var joy_name := ""
 var declutter_mode := 0  # 0=FULL, 1=CLEAN, 2=OFF
+var _last_on_mode := 0
 var hud_color_idx := 0
 var touch_active := false
 var mcp_open := false
@@ -156,6 +161,7 @@ func _ready() -> void:
 	add_child(ctrl_ind)
 
 	minimap = Control.new()
+	minimap.clip_contents = true
 	_set_rect_anchor(minimap, 1.0, 0.0, -160.0, 12.0, 148.0, 148.0)
 	minimap.mouse_filter = Control.MOUSE_FILTER_STOP
 	minimap.gui_input.connect(func(ev: InputEvent) -> void:
@@ -176,6 +182,16 @@ func _ready() -> void:
 
 func cycle_declutter() -> void:
 	declutter_mode = (declutter_mode + 1) % 3
+	if declutter_mode < 2:
+		_last_on_mode = declutter_mode
+
+
+func toggle_hud() -> void:
+	if declutter_mode < 2:
+		_last_on_mode = declutter_mode
+		declutter_mode = 2
+	else:
+		declutter_mode = _last_on_mode
 
 
 func cycle_hud_color() -> void:
@@ -184,6 +200,29 @@ func cycle_hud_color() -> void:
 
 func _hud_col() -> Color:
 	return HUD_COLORS[hud_color_idx]
+
+
+func _get_hud_anchor() -> Dictionary:
+	var vp := glass_layer.size
+	var cc := vp * 0.5
+	if cam != null and cam_mode == 0:
+		var b := render_basis if _has_render_basis else fm.basis
+		var fwd := -b.z
+		var tgt := cam.global_position + fwd * 500.0
+		if cam.is_position_behind(tgt):
+			return {"visible": false, "center": cc}
+		var p := cam.unproject_position(tgt)
+		var margin := maxf(vp.x, vp.y) * 0.65
+		var vis := p.x > -margin and p.x < vp.x + margin and p.y > -margin and p.y < vp.y + margin
+		return {"visible": vis, "center": p}
+	return {"visible": true, "center": cc}
+
+
+func _px_per_deg(vp: Vector2) -> float:
+	if cam != null and cam_mode == 0:
+		var half_fov_r := deg_to_rad(clampf(cam.fov, 20.0, 120.0) * 0.5)
+		return (vp.y * 0.5 / tan(half_fov_r)) * tan(deg_to_rad(1.0))
+	return clampf(vp.y * 0.0115, 6.2, 10.5)
 
 
 func refresh(dt := 0.016) -> void:
@@ -200,11 +239,14 @@ func refresh(dt := 0.016) -> void:
 		_ias_accel = lerpf(_ias_accel, inst_a, clampf(dt * 3.5, 0.0, 1.0))
 		_prev_ias = fm.out_ias_kt
 
-	# Combiner kutusunu ekran boyutuna dinamik hizala
+	# Combiner kutusunu F1 kokpitte uçağın burnuna (cam üzerine), dış kameralarda merkeze hizala
 	var vp := glass_layer.size
+	var anc := _get_hud_anchor()
+	_hud_in_front = bool(anc["visible"])
+	_hud_center = anc["center"] as Vector2
 	var comb_w := clampf(vp.x * 0.34, 300.0, 470.0)
 	var comb_h := clampf(vp.y * 0.56, 260.0, 440.0)
-	pitch_box.position = Vector2(vp.x * 0.5 - comb_w * 0.5, vp.y * 0.5 - comb_h * 0.5)
+	pitch_box.position = Vector2(_hud_center.x - comb_w * 0.5, _hud_center.y - comb_h * 0.5)
 	pitch_box.size = Vector2(comb_w, comb_h)
 
 	# Üst durum mesajı
@@ -278,7 +320,7 @@ func refresh(dt := 0.016) -> void:
 
 	var hud_on := declutter_mode < 2
 	var is_full := declutter_mode == 0
-	pitch_box.visible = hud_on
+	pitch_box.visible = hud_on and _hud_in_front
 	glass_layer.visible = hud_on
 	meta_bar.visible = hud_on
 	warn_lbl.visible = hud_on
@@ -377,6 +419,8 @@ func _draw_rec_badge() -> void:
 
 
 func _hud_horizon_roll() -> float:
+	if cam_mode == 0:
+		return fm.roll_angle()
 	if cam != null:
 		var b := cam.global_transform.basis
 		if b.x.y * b.x.y + b.y.y * b.y.y > 1e-6:
@@ -386,12 +430,12 @@ func _hud_horizon_roll() -> float:
 
 
 func _draw_pitch_ladder() -> void:
-	if fm == null:
+	if fm == null or not _hud_in_front:
 		return
 	var hc := _hud_col()
 	var sz := pitch_box.size
 	var cc := sz * 0.5
-	var px_per_deg := clampf(glass_layer.size.y * 0.0115, 6.2, 10.5)
+	var px_per_deg := _px_per_deg(glass_layer.size)
 	var p_deg := rad_to_deg(fm.pitch_angle())
 	var rl := _hud_horizon_roll()
 	# Ekran +Y aşağı: +roll (sağa yatış) -> sağ kanat iner, gerçek ufuk ekranda saat yönü tersine eğilir (sağ yukarı, sol aşağı)
@@ -448,10 +492,20 @@ func _draw_glass() -> void:
 		return
 	var hc := _hud_col()
 	var sz := glass_layer.size
-	var cc := sz * 0.5
-	var px_per_deg := clampf(sz.y * 0.0115, 6.2, 10.5)
+	var anc := _get_hud_anchor()
+	_hud_in_front = bool(anc["visible"])
+	_hud_center = anc["center"] as Vector2
+	var cc := _hud_center
+	var px_per_deg := _px_per_deg(sz)
 	var tape_dx := clampf(sz.x * 0.215, 196.0, 290.0)
 	var tape_h := clampf(sz.y * 0.42, 230.0, 320.0)
+
+	# 3B dünya üzerinde işaretçi ve köşe NAV kutusu her zaman doğru konumda kalsın
+	_draw_wp_marker_3d()
+	_draw_nav_box(sz)
+
+	if not _hud_in_front:
+		return
 
 	# 1) Boresight / Waterline ("-w-")
 	_hline(glass_layer, cc - Vector2(18, 0), cc - Vector2(7, 0), hc, 1.8)
@@ -466,7 +520,7 @@ func _draw_glass() -> void:
 	var clamped_fpm := false
 	if fm.vel.length() > 8.0:
 		if cam != null and cam_mode == 0:
-			var tgt := fm.pos + fm.vel.normalized() * 300.0
+			var tgt := cam.global_position + fm.vel.normalized() * 500.0
 			if not cam.is_position_behind(tgt):
 				fpm = cam.unproject_position(tgt)
 			else:
@@ -521,11 +575,9 @@ func _draw_glass() -> void:
 	# 5) Üst Hareketli HDG Pusula Şeridi + Turn-Rate Barı
 	_draw_heading_tape(Vector2(cc.x, maxf(70.0, cc.y - tape_h * 0.5 - 38.0)), clampf(sz.x * 0.28, 250.0, 360.0), hc)
 
-	# 6) Alt Yay Yatış Açısı (Bank Scale) + Flight Director + ILS LOC/GS + WP
+	# 6) Alt Yay Yatış Açısı (Bank Scale) + Flight Director + ILS LOC/GS
 	_draw_bank_scale(cc, minf(tape_h * 0.5 + 24.0, sz.y * 0.43), hc)
 	_draw_fd_and_ils(cc, px_per_deg)
-	_draw_wp_marker_3d()
-	_draw_nav_box(sz)
 
 	# 7) Ground Proximity / Pull-Up Breakaway "X"
 	var agl_ft := maxf(fm.out_agl * M_TO_FT, 0.0)
@@ -947,7 +999,7 @@ func _draw_keysheet() -> void:
 		["SPACE  ·  Z / X", "Teker Freni  ·  Sol / Sağ Diferansiyel Fren"],
 		["[ / ]", "Pervane RPM Governor Kolu"],
 		["ALT + OK / WS / QE", "3-Eksen Trim · ALT+T Sıfır · ALT+6 P-51 Kalkış"],
-		["U  ·  Y", "HUD Declutter (FULL/CLEAN/OFF) · Renk (G/A/C)"],
+		["O  ·  U  ·  Y", "HUD Aç/Kapat · Declutter · Renk (G/A/C)"],
 		["0 (SIFIR)", "Kara Kutu Telemetri Kaydı Başlat / Durdur (CSV)"],
 		["F1 – F5  /  C", "Kamera (Kokpit FPV · Orbit · Flyby · Takip · Burun)"],
 		["P  ·  HOME", "Uydu Harita & Uçuş Planı  ·  Kokpit Bakış Ortala"],
@@ -962,10 +1014,7 @@ func _draw_keysheet() -> void:
 
 func _world_to_map(wx: float, wz: float, c: Vector2, r: float) -> Vector2:
 	var rel := Vector2(wx - fm.pos.x, wz - fm.pos.z)
-	var p := rel * ((r - 12.0) / MAP_RANGE)
-	if p.length() > r - 10.0:
-		p = p.normalized() * (r - 10.0)
-	return c + p
+	return c + rel * ((r - 2.0) / MAP_RANGE)
 
 
 func _ensure_sat_tex() -> void:
@@ -988,6 +1037,7 @@ func _draw_minimap() -> void:
 	var sz := minimap.size
 	var c := sz * 0.5
 	var r := sz.x * 0.5
+	var inner := Rect2(Vector2(2, 2), sz - Vector2(4, 4))
 	minimap.draw_rect(Rect2(Vector2.ZERO, sz), C_PANEL)
 
 	# Gerçek uydu görüntüsü altlık (uçağın etrafında ±MAP_RANGE penceresi, güvenli kırpma!)
@@ -1001,14 +1051,11 @@ func _draw_minimap() -> void:
 		var x1 := clampf(uv1.x * tw, x0 + 1.0, tw)
 		var y1 := clampf(uv1.y * th, y0 + 1.0, th)
 		var src := Rect2(x0, y0, x1 - x0, y1 - y0)
-		minimap.draw_texture_rect_region(_sat_tex, Rect2(Vector2(2, 2), sz - Vector2(4, 4)), src, Color(0.85, 0.92, 0.88, 0.88))
+		minimap.draw_texture_rect_region(_sat_tex, inner, src, Color(0.85, 0.92, 0.88, 0.88))
 
-	minimap.draw_rect(Rect2(Vector2.ZERO, sz), Color(hc.r, hc.g, hc.b, 0.72), false, 1.5)
-	minimap.draw_arc(c, (r - 12.0) * 0.5, 0, TAU, 32, Color(hc.r, hc.g, hc.b, 0.28), 1.0)
-	_hstr(minimap, Vector2(c.x - 4, 14), "K", 10, hc)
-	_hstr(minimap, Vector2(6, sz.y - 6), "HARİTA", 8, Color(0.24, 0.88, 1.0, 0.92))
+	minimap.draw_arc(c, (r - 2.0) * 0.5, 0, TAU, 32, Color(hc.r, hc.g, hc.b, 0.28), 1.0)
 
-	# Uçuş Planı izi ve rotası
+	# Uçuş Planı izi ve rotası (kenara yapıştırma yok — clip_contents dışını temiz kırpar!)
 	if flight_plan != null and flight_plan.trail.size() >= 2:
 		var tpts := PackedVector2Array()
 		for tp in flight_plan.trail:
@@ -1022,6 +1069,8 @@ func _draw_minimap() -> void:
 		if wpts.size() >= 2:
 			minimap.draw_polyline(wpts, Color(1.0, 0.36, 0.90, 0.92), 2.0)
 		for i in flight_plan.waypoints.size():
+			if not inner.has_point(wpts[i]):
+				continue
 			var wp: Dictionary = flight_plan.waypoints[i]
 			var col := Color(0.23, 1.0, 0.45) if bool(wp["passed"]) else (Color(0.83, 0.69, 0.22) if i == flight_plan.active_idx else Color(1.0, 0.36, 0.90))
 			minimap.draw_circle(wpts[i], 3.2, col)
@@ -1029,16 +1078,25 @@ func _draw_minimap() -> void:
 	for i in world.gates.size():
 		var g0: Vector3 = world.gates[i]["pos"]
 		var g1: Vector3 = world.gates[(i + 1) % world.gates.size()]["pos"]
-		minimap.draw_line(_world_to_map(g0.x, g0.z, c, r), _world_to_map(g1.x, g1.z, c, r), Color(1, 1, 1, 0.14), 1.0)
+		var p0 := _world_to_map(g0.x, g0.z, c, r)
+		var p1 := _world_to_map(g1.x, g1.z, c, r)
+		if inner.has_point(p0) or inner.has_point(p1):
+			minimap.draw_line(p0, p1, Color(1, 1, 1, 0.14), 1.0)
 	for g in world.gates:
 		var gp: Vector3 = g["pos"]
+		var mp := _world_to_map(gp.x, gp.z, c, r)
+		if not inner.has_point(mp):
+			continue
 		var col := hc if g["passed"] else C_AMBER
-		minimap.draw_circle(_world_to_map(gp.x, gp.z, c, r), 2.6, col)
+		minimap.draw_circle(mp, 2.6, col)
 	for lm in world.landmarks:
 		var pv: Vector2 = lm["pos"]
 		var mp := _world_to_map(pv.x, pv.y, c, r)
+		if not inner.has_point(mp):
+			continue
 		minimap.draw_rect(Rect2(mp - Vector2(3, 3), Vector2(6, 6)), lm["col"])
 		_hstr(minimap, mp + Vector2(5, 3), str(lm["name"]), 8, lm["col"])
+
 	var fwd := -fm.basis.z
 	var f2 := Vector2(fwd.x, fwd.z)
 	if f2.length_squared() < 1e-4:
@@ -1048,3 +1106,7 @@ func _draw_minimap() -> void:
 	var rt := Vector2(-f2.y, f2.x)
 	var tri := PackedVector2Array([c + f2 * 9.0, c - f2 * 6.0 - rt * 5.0, c - f2 * 6.0 + rt * 5.0])
 	minimap.draw_colored_polygon(tri, C_INK)
+
+	minimap.draw_rect(Rect2(Vector2.ZERO, sz), Color(hc.r, hc.g, hc.b, 0.72), false, 1.5)
+	_hstr(minimap, Vector2(c.x - 4, 14), "K", 10, hc)
+	_hstr(minimap, Vector2(6, sz.y - 6), "HARİTA", 8, Color(0.24, 0.88, 1.0, 0.92))
