@@ -73,7 +73,65 @@ var _spec_bank_lim := 25.0
 var _prev_out_p := 0.0
 var _prev_out_r := 0.0
 var _retard_latched := false
+var _pre_final_ias_kt := -1.0
 var _aoa_filt := 2.0
+
+
+## Genel Autoland hız profili (a = landing/final approach hızı):
+##  - Final approach'a (6NM FAF) > 3 NM varsa (>5556 m): hızlı uç (max(cruise_kt, 1.5a), Vne*0.88 tavanlı)
+##  - Final approach'a 0..3 NM varsa (<=5556 m): maks 1.5a; yavaş girerse a'ya eşitle (histerezis için latch'li!)
+##  - Final approach içinde (6NM geçildi, veya LOC/GS/FLARE aktif): tam iniş hızı a
+func _compute_dist_to_faf(fm: JSBSimClient, plan: FlightPlan, real_dist_thr_m: float) -> float:
+	if plan != null and not plan.waypoints.is_empty():
+		var faf_idx := -1
+		for i in range(plan.active_idx, plan.waypoints.size()):
+			if bool(plan.waypoints[i].get("passed", false)):
+				continue
+			if str(plan.waypoints[i].get("name", "")).contains("6NM"):
+				faf_idx = i
+				break
+		if faf_idx >= 0:
+			var p_cur := Vector2(fm.pos.x, fm.pos.z)
+			var total := p_cur.distance_to(plan.waypoints[faf_idx]["pos"]) if faf_idx == plan.active_idx else 0.0
+			if faf_idx > plan.active_idx:
+				total = p_cur.distance_to(plan.waypoints[plan.active_idx]["pos"])
+				for j in range(plan.active_idx, faf_idx):
+					total += (plan.waypoints[j + 1]["pos"] as Vector2).distance_to(plan.waypoints[j]["pos"])
+			return total
+	return maxf(real_dist_thr_m - 11112.0, 0.0)
+
+
+func _autoland_target_ias(spec: Dictionary, cur_ias_kt: float, dist_to_faf_m: float, on_final: bool) -> float:
+	var a_kt := get_vapp_kt(spec)
+	var vne_kt := maxf(float(spec.get("vne_kt", 420.0)), 180.0)
+	var pre_max_kt := clampf(a_kt * 1.5, a_kt, vne_kt * 0.88)
+	var cruise_kt := float(spec.get("cruise_kt", pre_max_kt))
+	var fast_kt := clampf(maxf(cruise_kt, pre_max_kt), a_kt, vne_kt * 0.88)
+	if on_final or dist_to_faf_m <= 0.0:
+		_pre_final_ias_kt = -1.0
+		return round(a_kt)
+	if dist_to_faf_m <= 5556.0:
+		if _pre_final_ias_kt < 0.0:
+			_pre_final_ias_kt = round(a_kt) if cur_ias_kt < pre_max_kt else round(pre_max_kt)
+		return _pre_final_ias_kt
+	_pre_final_ias_kt = -1.0
+	return round(fast_kt)
+
+
+func update_autoland_speed(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan = null) -> void:
+	if fm == null:
+		return
+	var d_thr := 99999.0
+	if world != null:
+		var rwy_sel: Dictionary = ILS_RUNWAYS[ils_idx]
+		var c0 := world.ll_to_xz(float(rwy_sel["lon"]), float(rwy_sel["lat"]))
+		var h0 := deg_to_rad(float(rwy_sel["hdg"]))
+		var f0 := Vector2(sin(h0), -cos(h0))
+		var t0 := c0 - f0 * float(rwy_sel["thr_back_m"])
+		d_thr = Vector2(fm.pos.x, fm.pos.z).distance_to(t0)
+	var on_final := vert_mode in [VertMode.GS, VertMode.FLARE] or lat_mode == LatMode.LOC
+	var d_faf := _compute_dist_to_faf(fm, plan, d_thr)
+	target_ias_kt = _autoland_target_ias(fm.spec, fm.out_ias_kt, d_faf, on_final)
 
 
 func sync_targets_from_aircraft(fm: JSBSimClient) -> void:
@@ -126,6 +184,7 @@ func disengage(reason := "AP OFF") -> void:
 	engaged = false
 	apr_armed = false
 	_retard_latched = false
+	_pre_final_ias_kt = -1.0
 	if lat_mode == LatMode.LOC:
 		lat_mode = LatMode.ROL
 	if vert_mode in [VertMode.GS, VertMode.FLARE, VertMode.ROLLOUT]:
@@ -217,10 +276,11 @@ func toggle_autoland(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan = n
 		return false
 	engage(fm)
 	at_on = true
-	target_ias_kt = get_vapp_kt(fm.spec)
+	_pre_final_ias_kt = -1.0
 	apr_armed = true
 	# Aktif bir rota/yaklaşma planı varsa LNAV'ı KORU (kapalıysa otomatik aç!) — LOC yakalanınca LNAV -> LOC geçer
 	var rwy_sel: Dictionary = ILS_RUNWAYS[ils_idx]
+	update_autoland_speed(fm, world, plan)
 	var has_route := (plan != null and not plan.waypoints.is_empty() and plan.active_idx < plan.waypoints.size() and not bool(plan.waypoints[plan.active_idx]["passed"]))
 	# Eğer kullanıcı piste çok yakın (< 2.5 km) / geçmişken AUTOLAND bastıysa ve önünde 6NM fix yoksa:
 	# Düz pist üstüne 500 ft dalıp çakılmak yerine güvenli 6NM yaklaşma rotasına çık!
@@ -401,6 +461,7 @@ func _compute_ils(fm: JSBSimClient, world: WorldBuilder, max_bank: float) -> Dic
 	var along_m := rel.dot(fwd)        # <0 = yaklaşma tarafında, >0 = pist üzerinde
 	var xte_m := rel.dot(right_n)      # + = merkez hattının sağında
 	var dist_to_thr := maxf(-along_m, 0.0)
+	var real_dist_to_thr := rel.length()
 	var loc_deg := rad_to_deg(atan2(xte_m, maxf(dist_to_thr, 400.0) + 300.0))
 	active_loc_dots = clampf(loc_deg / 2.5, -2.5, 2.5)
 	# Eşikte (along_m = 0) 18 m, eşiğin ~343 m ötesinde (aiming point) 0 m hedefi
@@ -431,6 +492,7 @@ func _compute_ils(fm: JSBSimClient, world: WorldBuilder, max_bank: float) -> Dic
 		"bank_cmd": bank_cmd,
 		"gs_vs_mps": gs_vs_mps,
 		"dist_to_thr": dist_to_thr,
+		"real_dist_to_thr": real_dist_to_thr,
 		"along_m": along_m,
 		"xte_m": xte_m,
 		"rwy_hdg": hdg,
@@ -456,7 +518,7 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 		if engaged:
 			disengage("CRASH")
 		return {"override": false}
-	if engaged and fm.out_on_ground:
+	if engaged and (fm.out_on_ground or (vert_mode == VertMode.ROLLOUT and fm.out_agl < 8.0)):
 		if vert_mode == VertMode.FLARE or vert_mode == VertMode.GS:
 			vert_mode = VertMode.ROLLOUT
 			_mark_changed()
@@ -471,21 +533,38 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 			var xte_r := float(rwy_info["xte_m"])
 			var ias_r := fm.out_ias_kt
 			# Sakin merkez hattı direksiyonu + yaw-rate sönümü (ground-loop / spin önleme!)
-			var want_rwy_hdg := fposmod(float(rwy_info["rwy_hdg"]) + clampf(-rad_to_deg(atan2(xte_r, 400.0)), -6.0, 6.0), 360.0)
+			var want_rwy_hdg := fposmod(float(rwy_info["rwy_hdg"]) + clampf(-rad_to_deg(atan2(xte_r, 180.0)), -12.0, 12.0), 360.0)
 			var hdg_err := wrapf(want_rwy_hdg - fm.heading_deg(), -180.0, 180.0)
 			var yaw_rate_dps := rad_to_deg(-fm.w_body.y)
 			var is_td := str(fm.spec.get("gear_type", "tricycle")) == "taildragger"
-			# Hıza bağlı kademeli fren: yüksek hızda sert fren burun çakıp spin attırıyor!
-			var brk := 0.55 if is_td else (0.45 if ias_r > 110.0 else (lerpf(0.78, 0.45, (ias_r - 70.0) / 40.0) if ias_r > 70.0 else 0.85))
-			var roll_pitch := 0.25 if is_td else (0.08 if ias_r > 85.0 else 0.0)
+			var brk := 0.0
+			var roll_pitch := 0.0
+			if is_td:
+				# Taildragger (P-51D): yüksek hızda zıplama/balloon önle, hız düştükçe kuyruğu bastır;
+				# fren yalnızca teker yerdeyken ve kuyruk oturmuşken (pitch >= 6°) kademeli uygulanır!
+				var pitch_d := rad_to_deg(fm.pitch_angle())
+				var t_slow := clampf((105.0 - ias_r) / 55.0, 0.0, 1.0)
+				roll_pitch = lerpf(0.05, 0.92, t_slow)
+				if not fm.out_on_ground or pitch_d < 6.0:
+					brk = 0.0
+				elif ias_r > 75.0:
+					brk = 0.18
+				elif ias_r > 40.0:
+					brk = 0.32
+				else:
+					brk = 0.50
+			else:
+				# Hıza bağlı kademeli fren: yüksek hızda sert fren burun çakıp spin attırıyor!
+				brk = 0.45 if ias_r > 110.0 else (lerpf(0.78, 0.45, (ias_r - 70.0) / 40.0) if ias_r > 70.0 else 0.85)
+				roll_pitch = 0.08 if ias_r > 85.0 else 0.0
 			return {
 				"override": true,
 				"pitch": roll_pitch,
 				"roll": 0.0,
-				"yaw": clampf(hdg_err * 0.028 - yaw_rate_dps * 0.015, -0.35, 0.35),
+				"yaw": clampf(hdg_err * 0.065 - yaw_rate_dps * 0.028, -0.75, 0.75),
 				"throttle": 0.0,
 				"brake": brk,
-				"speedbrake": true,
+				"speedbrake": not is_td,
 			}
 		disengage("GROUND")
 		return {"override": false}
@@ -533,12 +612,26 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 		if bool(ils_data["gs_captured"]) and lat_mode == LatMode.LOC and vert_mode != VertMode.GS:
 			vert_mode = VertMode.GS
 			_mark_changed()
-		# Gerçek Autoland: LOC/GS yakalanınca otomatik Vapp hız yönetimi ve iniş konfigürasyonu
+		# Genel Autoland hız profili: FAF (6NM) öncesi >3NM hızlı (cruise), 0..3NM maks 1.5a (yavaşsa a), finalde tam a
+		if engaged:
+			var on_final_spd := vert_mode in [VertMode.GS, VertMode.FLARE] or lat_mode == LatMode.LOC
+			var d_thr_spd := float(ils_data.get("real_dist_to_thr", ils_data["dist_to_thr"]))
+			var d_faf_spd := _compute_dist_to_faf(fm, plan, d_thr_spd)
+			if apr_armed or on_final_spd:
+				at_on = true
+				target_ias_kt = _autoland_target_ias(spec, fm.out_ias_kt, d_faf_spd, on_final_spd)
+			if vert_mode != VertMode.FLARE:
+				if (float(ils_data["agl_wheel"]) < 60.0 or fm.vel.y < -6.5) and fm.speedbrake:
+					cmd_sb = 0
+				elif fm.out_ias_kt > target_ias_kt + 25.0 and float(ils_data["agl_wheel"]) >= 60.0 and fm.vel.y >= -5.5:
+					cmd_sb = 1
+				elif fm.out_ias_kt < target_ias_kt + 10.0 and fm.speedbrake:
+					cmd_sb = 0
 		if engaged and (lat_mode == LatMode.LOC or vert_mode == VertMode.GS or vert_mode == VertMode.FLARE):
-			at_on = true
-			target_ias_kt = v_app_kt
-			if float(ils_data["dist_to_thr"]) < 11000.0 or vert_mode == VertMode.GS or vert_mode == VertMode.FLARE:
-				if fm.out_ias_kt <= float(spec.get("gear_limit_kt", 250.0)) or float(ils_data["dist_to_thr"]) < 4500.0:
+			var d_thr_cfg := float(ils_data.get("real_dist_to_thr", ils_data["dist_to_thr"]))
+			var d_faf_cfg := _compute_dist_to_faf(fm, plan, d_thr_cfg)
+			if d_faf_cfg <= 0.0 or vert_mode == VertMode.GS or vert_mode == VertMode.FLARE:
+				if fm.out_ias_kt <= float(spec.get("gear_limit_kt", 250.0)) or d_thr_cfg < 4500.0:
 					cmd_gear_down = true
 				var stages: Array = spec.get("flap_stages", [0.0])
 				if stages.size() > 1:
@@ -546,13 +639,6 @@ func step(fm: JSBSimClient, world: WorldBuilder, plan: FlightPlan, dt: float, pi
 						cmd_flap_idx = stages.size() - 1
 					elif fm.out_ias_kt <= v_app_kt + 65.0 and fm.flap_idx < 1:
 						cmd_flap_idx = 1
-			if vert_mode != VertMode.FLARE:
-				if (float(ils_data["agl_wheel"]) < 60.0 or fm.vel.y < -6.5) and fm.speedbrake:
-					cmd_sb = 0
-				elif fm.out_ias_kt > v_app_kt + 25.0 and float(ils_data["agl_wheel"]) >= 60.0 and fm.vel.y >= -5.5:
-					cmd_sb = 1
-				elif fm.out_ias_kt < v_app_kt + 10.0 and fm.speedbrake:
-					cmd_sb = 0
 	else:
 		active_loc_dots = 0.0
 		active_gs_dots = 0.0

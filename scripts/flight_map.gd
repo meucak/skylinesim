@@ -470,10 +470,10 @@ func _action_direct_approach() -> void:
 		if fm != null and not fm.out_on_ground and not fm.crashed:
 			ap.engage(fm)
 			ap.at_on = true
-			ap.target_ias_kt = ap.get_vapp_kt(fm.spec)
 			ap.set_lat_mode(Autopilot.LatMode.LNAV, fm)
 			ap.set_vert_mode(Autopilot.VertMode.VNAV, fm)
 			ap.apr_armed = true
+			ap.update_autoland_speed(fm, world, plan)
 	_notice_text = ""
 	_refresh_map()
 

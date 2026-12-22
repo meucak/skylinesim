@@ -671,9 +671,28 @@ func _on_aircraft_selected(idx: int) -> void:
 	hangar_rig.position = Vector3.ZERO
 
 
+func _set_flight_env(is_flight: bool) -> void:
+	# Godot 4'te parent Node3D.visible=false child WorldEnvironment'ı devre dışı bırakmaz!
+	# Hangar'ın simsiyah (sissiz/gökyüzüsüz #080a0d) ortamı uçuş sırasında aktif kalıyordu.
+	if is_flight:
+		if hangar_env.get_parent() != null:
+			hangar_env.get_parent().remove_child(hangar_env)
+		if world.env_node != null and world.env_node.get_parent() == null:
+			world.add_child(world.env_node)
+	else:
+		if world.env_node != null and world.env_node.get_parent() != null:
+			world.env_node.get_parent().remove_child(world.env_node)
+		if hangar_env.get_parent() == null:
+			hangar_root.add_child(hangar_env)
+
+
 func _exit_tree() -> void:
 	if recorder.recording:
 		recorder.stop()
+	if hangar_env != null and hangar_env.get_parent() == null:
+		hangar_env.free()
+	if world != null and world.env_node != null and world.env_node.get_parent() == null:
+		world.env_node.free()
 
 
 func _enter_menu() -> void:
@@ -689,6 +708,7 @@ func _enter_menu() -> void:
 	if pause_layer != null:
 		pause_layer.visible = false
 	_hide_crash_overlay()
+	_set_flight_env(false)
 	hangar_root.visible = true
 	world.visible = false
 	rig.visible = false
@@ -733,6 +753,7 @@ func _on_launch(a_idx: int, s_mode: int, assist: int, w_idx: int, t_idx: int) ->
 	touch.set_active(_touch_enabled())
 	if pause_layer != null:
 		pause_layer.visible = false
+	_set_flight_env(true)
 	hangar_root.visible = false
 	world.visible = true
 	rig.visible = true
@@ -1073,7 +1094,10 @@ func _physics_process(dt: float) -> void:
 	_prev_on_ground = fm.out_on_ground
 	_td_shake = maxf(_td_shake - dt * 1.4, 0.0)
 
-	rig.global_transform = Transform3D(fm.basis, fm.pos)
+	var h_cg := maxf(fm.cg_to_wheel_m, 0.0)
+	var cg_world := fm.pos + Vector3(0.0, h_cg, 0.0)
+	var rig_origin := cg_world + fm.basis * Vector3(0.0, -h_cg, 0.0)
+	rig.global_transform = Transform3D(fm.basis, rig_origin)
 	if warp_n < 8:
 		rig.animate(
 			fm.out_rpm_norm, fm.out_ab_level, fm.gear_pos, dt,
@@ -1173,19 +1197,24 @@ func _update_camera(dt: float) -> void:
 	var base_far := 28000.0 if settings.graphics_quality == 0 else (42000.0 if settings.graphics_quality == 1 else 65000.0)
 	var alt_m := maxf(fm.pos.y, 0.0)
 	var horizon_m := sqrt(2.0 * 6371000.0 * maxf(alt_m, 40.0))
-	cam.far = clampf(maxf(base_far, horizon_m * 0.72 + 18000.0), base_far, 260000.0)
+	cam.far = clampf(maxf(base_far, horizon_m * 0.72 + 18000.0), base_far, 160000.0)
 	var ext_near := 2.4 if alt_m > 1800.0 else 0.8
+
+	var h_cg := maxf(fm.cg_to_wheel_m, 0.0)
+	var cg_world := fm.pos + Vector3(0.0, h_cg, 0.0)
+	var rig_origin := cg_world + fm.basis * Vector3(0.0, -h_cg, 0.0)
+	var look_h := h_cg if h_cg > 0.05 else 1.2
 
 	match _cam_mode:
 		0: # F1 3B Kokpit + mouse-look + G-kuvveti kafa ataleti
-			cam.near = 0.08
+			cam.near = 0.25
 			var head_g := Vector3(
 				clampf(-fm.in_roll * 0.025, -0.04, 0.04),
 				clampf(-(fm.out_g - 1.0) * 0.018, -0.055, 0.045),
 				clampf(fm.throttle * 0.012, 0.0, 0.025)
 			)
 			var head_b := Basis(Vector3.UP, _look_yaw) * Basis(Vector3.RIGHT, _look_pitch)
-			cam.global_transform = Transform3D(fm.basis * head_b, fm.pos + fm.basis * (Vector3(spec["cockpit_pos"]) + head_g + shake * 0.12))
+			cam.global_transform = Transform3D(fm.basis * head_b, rig_origin + fm.basis * (Vector3(spec["cockpit_pos"]) + head_g + shake * 0.12))
 			rig.update_cockpit(fm, dt)
 		1: # F2 Serbest Harici Orbit
 			cam.near = ext_near
@@ -1196,15 +1225,15 @@ func _update_camera(dt: float) -> void:
 			var gh := maxf(world.height(want.x, want.z), WorldBuilder.SEA_LEVEL) + 1.5
 			want.y = maxf(want.y, gh)
 			cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-10.0 * dt))
-			cam.look_at(fm.pos + Vector3(0, 1.2, 0), Vector3.UP)
+			cam.look_at(fm.pos + Vector3(0, look_h, 0), Vector3.UP)
 		2: # F3 Flyby
 			cam.near = ext_near
 			cam.global_position = _flyby_anchor
 			if fm.pos.distance_squared_to(_flyby_anchor) > 1.0:
-				cam.look_at(fm.pos + Vector3(0, 1.0, 0), Vector3.UP)
+				cam.look_at(fm.pos + Vector3(0, look_h, 0), Vector3.UP)
 		4: # F5 Burun
 			cam.near = 0.25
-			cam.global_transform = Transform3D(fm.basis, fm.pos + fm.basis * (Vector3(spec["nose_pos"]) + shake * 0.18))
+			cam.global_transform = Transform3D(fm.basis, rig_origin + fm.basis * (Vector3(spec["nose_pos"]) + shake * 0.18))
 		_: # F4 Dinamik Takip (hafif yatış ve hız vektörü bağlantılı — ağırlık hissi!)
 			cam.near = ext_near
 			var yaw := fm.yaw_angle()
@@ -1216,6 +1245,6 @@ func _update_camera(dt: float) -> void:
 			var gh := maxf(world.height(want.x, want.z), WorldBuilder.SEA_LEVEL) + 2.5
 			want.y = maxf(want.y, gh)
 			cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-6.2 * dt))
-			var lead := fm.pos + (-fm.basis.z) * (2.5 + v_ratio * 2.0) + Vector3(0, 1.2, 0)
+			var lead := fm.pos + (-fm.basis.z) * (2.5 + v_ratio * 2.0) + Vector3(0, look_h, 0)
 			var up_blend := Vector3.UP.lerp(fm.basis.y, 0.18).normalized()
 			cam.look_at(lead, up_blend)

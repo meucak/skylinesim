@@ -536,6 +536,7 @@ func _build_terrain_patch(x0: float, x1: float, z0: float, z1: float, n: int, te
 		mat.normal_scale = normal_scale
 	mat.roughness = 0.94
 	mat.metallic = 0.0
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mat.cull_mode = BaseMaterial3D.CULL_BACK
 	mi.material_override = mat
 	mi.extra_cull_margin = 5000.0
@@ -610,8 +611,9 @@ void fragment() {
 func _build_sea() -> void:
 	_sea_mat = _make_sea_material(_quality_tier)
 	_sea_mat_fast = StandardMaterial3D.new()
-	_sea_mat_fast.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_sea_mat_fast.albedo_color = Color(0.06, 0.16, 0.28)
+	_sea_mat_fast.albedo_color = Color(0.025, 0.11, 0.21)
+	_sea_mat_fast.roughness = 0.45
+	_sea_mat_fast.metallic = 0.08
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(440000.0, 440000.0)
 	_sea_mesh = MeshInstance3D.new()
